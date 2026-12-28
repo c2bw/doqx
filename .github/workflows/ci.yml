@@ -1,0 +1,82 @@
+name: Doqx
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      independent:
+        description: Run independent DoQ interoperability
+        type: boolean
+        default: false
+      benchmark:
+        description: Run the two ten-minute loopback workloads
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - elixir: "1.17.3"
+            otp: "27.3.4.21"
+            current: false
+          - elixir: "1.20.5"
+            otp: "29.2.1"
+            current: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+      - run: mix deps.get
+      - run: MIX_ENV=test mix compile --warnings-as-errors
+      - run: mix test
+      - if: matrix.current
+        run: |
+          mix format --check-formatted
+          mix docs
+          mix hex.build
+
+  independent:
+    if: github.event_name == 'workflow_dispatch' && inputs.independent
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20.5"
+          otp-version: "29.2.1"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: test/interop/peer/go.sum
+      - run: mix deps.get
+      - run: |
+          mkdir -p tmp
+          (cd test/interop/peer && go build -mod=readonly -o ../../../tmp/doqx-interop .)
+          mix test --only interop
+
+  benchmark:
+    if: github.event_name == 'workflow_dispatch' && inputs.benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20.5"
+          otp-version: "29.2.1"
+      - run: mix deps.get
+      - run: mix test --only soak
+      - run: |
+          certs=$(mktemp -d)
+          trap 'rm -rf "$certs"' EXIT
+          sh examples/certificates.sh "$certs"
+          mix run bench/loopback.exs "$certs" 600

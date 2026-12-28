@@ -1,0 +1,6 @@
+/_build/
+/deps/
+/doc/
+/tmp/
+*.tar
+erl_crash.dump
