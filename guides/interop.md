@@ -23,7 +23,7 @@ private directory and remove that directory when finished.
 ## Observed results
 
 Both tests passed locally on Linux x86_64 with Elixir 1.20.2, OTP 29.0.4 and
-Quicx 0.1.2.
+Quicx 0.1.3.
 
 | DoQ client | DoQ server | Evidence |
 | --- | --- | --- |

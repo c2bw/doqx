@@ -20,4 +20,6 @@ defmodule Doqx.Server.Admission do
   @impl true
   def handle_info({:DOWN, ref, :process, _, _}, {max, active}),
     do: {:noreply, {max, MapSet.delete(active, ref)}}
+
+  def handle_info(_message, state), do: {:noreply, state}
 end

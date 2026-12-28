@@ -1,16 +1,23 @@
 defmodule Doqx.DNS.Name do
   @moduledoc false
 
+  # Names use the RFC 4343 text form: `\.` and `\\` inside a label, and `\DDD` for
+  # other bytes that are not printable ASCII. 255 wire bytes fit in 1,020 characters.
+  @max_text 1020
+
   def encode("."), do: <<0>>
 
-  def encode(name) when is_binary(name) and byte_size(name) in 1..254 do
-    labels = :binary.split(name, ".", [:global])
-    labels = if List.last(labels) == "", do: Enum.drop(labels, -1), else: labels
+  def encode(name) when is_binary(name) and byte_size(name) in 1..@max_text do
+    labels =
+      case :binary.match(name, "\\") do
+        :nomatch -> split(name)
+        _ -> unescape(name, <<>>, [])
+      end
 
     wire =
       Enum.map(labels, fn label ->
         size = byte_size(label)
-        if size not in 1..63 or not ascii_label?(label), do: fail()
+        if size not in 1..63, do: fail()
         [<<size>>, label]
       end)
 
@@ -44,7 +51,7 @@ defmodule Doqx.DNS.Name do
 
       size when size in 1..63 and size < budget and position + size + 1 < limit ->
         label = binary_part(packet, position + 1, size)
-        if not ascii_label?(label), do: fail()
+        label = if plain?(label), do: label, else: escape(label)
         acc = if acc == [], do: [label], else: [label, "." | acc]
 
         labels(
@@ -84,12 +91,49 @@ defmodule Doqx.DNS.Name do
   defp mark(seen, nil, position), do: [position | seen]
   defp mark(seen, _, _), do: seen
 
-  defp ascii_label?(<<>>), do: true
+  defp split(name) do
+    labels = :binary.split(name, ".", [:global])
+    labels = if List.last(labels) == "", do: Enum.drop(labels, -1), else: labels
+    if Enum.all?(labels, &plain?/1), do: labels, else: fail()
+  end
 
-  defp ascii_label?(<<char, rest::binary>>) when char in 33..126 and char not in [?., ?\\],
-    do: ascii_label?(rest)
+  defp unescape(<<>>, <<>>, [_ | _] = labels), do: Enum.reverse(labels)
+  defp unescape(<<>>, label, labels), do: Enum.reverse([label | labels])
+  defp unescape(<<".", rest::binary>>, label, labels), do: unescape(rest, <<>>, [label | labels])
 
-  defp ascii_label?(_), do: false
+  defp unescape(<<"\\", a, b, c, rest::binary>>, label, labels)
+       when a in ?0..?2 and b in ?0..?9 and c in ?0..?9 do
+    byte = (a - ?0) * 100 + (b - ?0) * 10 + (c - ?0)
+    if byte > 255, do: fail()
+    unescape(rest, <<label::binary, byte>>, labels)
+  end
+
+  defp unescape(<<"\\", char, rest::binary>>, label, labels)
+       when char in 33..126 and char not in ?0..?9,
+       do: unescape(rest, <<label::binary, char>>, labels)
+
+  defp unescape(<<char, rest::binary>>, label, labels) when char in 33..126 and char != ?\\,
+    do: unescape(rest, <<label::binary, char>>, labels)
+
+  defp unescape(_, _, _), do: fail()
+
+  defp escape(label) do
+    for <<char <- label>>, into: <<>> do
+      cond do
+        char in [?., ?\\] -> <<?\\, char>>
+        char in 33..126 -> <<char>>
+        true -> "\\" <> String.pad_leading(Integer.to_string(char), 3, "0")
+      end
+    end
+  end
+
+  # Whether the label reads the same in text and wire form.
+  defp plain?(<<>>), do: true
+
+  defp plain?(<<char, rest::binary>>) when char in 33..126 and char not in [?., ?\\],
+    do: plain?(rest)
+
+  defp plain?(_), do: false
 
   defp fail, do: throw({:dns, :invalid_name})
 end

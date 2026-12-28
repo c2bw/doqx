@@ -7,9 +7,9 @@ defmodule Doqx.DNS.Padding do
 
   def query(message, limit), do: pad(message, message.edns || edns(), 128, limit)
 
-  # RFC 7830 §4 forbids padding when the request omitted EDNS.
-  def response(%{edns: nil} = message, %{edns: nil}, limit), do: Codec.encode(message, limit)
-  def response(_message, %{edns: nil}, _limit), do: {:error, :unsolicited_edns}
+  # A request without EDNS gets a response without it, and so without padding
+  # (RFC 6891 §7, RFC 7830 §4). Handlers may return a forwarded message with EDNS.
+  def response(message, %{edns: nil}, limit), do: Codec.encode(%{message | edns: nil}, limit)
 
   def response(message, request, limit) do
     opt = message.edns || %{edns() | do: request.edns.do}

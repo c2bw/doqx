@@ -18,6 +18,7 @@ configured with another IP tuple.
 | `:write_timeout` | 5,000 | Server response and FIN submission |
 | `:fin_grace` | 1,000 | Waiting for FIN after a full frame, capped by the read deadline |
 | `:idle_timeout` | 30,000 | QUIC idle timeout, negotiated with the peer |
+| `:keep_alive_interval` | `nil` | Client only. Sends keep-alives this often, from 100. Must be shorter than the idle timeout of both peers to have effect |
 | `:max_in_flight` | 32 | Concurrent transactions per connection |
 | `:max_connections` | 128 | Listener connection handlers |
 | `:max_pending_handshakes` | 128 | Native listener handshake backlog |
@@ -29,7 +30,8 @@ configured with another IP tuple.
 Concurrent calls to a full client owner receive `:overloaded`. A full server
 can close an affected connection with `DOQ_EXCESSIVE_LOAD`. Clients can own
 separate connections with separate capacities. Connection failure ends all
-pending queries and the caller decides how to reconnect. Writes and queries
+pending queries. A supervised client reconnects on the next query, and a client
+from `Doqx.connect/2` ends. Writes and queries
 are never replayed automatically.
 
 The configured QUIC stream receive window is the greater of 1,024 and
@@ -66,6 +68,8 @@ should finish promptly.
 
 DoQx metrics omit query names, payloads, certificates, peer addresses and
 raw callback terms. The application handler can see the peer address.
+Handler crashes are logged with the exception type and stack trace, leaving out
+the message, exit reason and arguments because they can contain query data.
 Protect private keys and remove temporary certificates and diagnostic packet
 captures when finished.
 

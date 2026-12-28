@@ -17,6 +17,7 @@ defmodule Doqx.Options do
               ca_file: nil,
               connect_timeout: 5_000,
               timeout: 5_000,
+              keep_alive_interval: nil,
               name: nil
             ]
   @listener @common ++
@@ -41,7 +42,8 @@ defmodule Doqx.Options do
          true <-
            port?(opts.port, 1) and host?(opts.host) and optional?(opts.bootstrap_ip, &ip?/1) and
              optional?(opts.ca_file, &path?/1) and time?(opts.connect_timeout) and
-             time?(opts.timeout) do
+             time?(opts.timeout) and
+             optional?(opts.keep_alive_interval, &(&1 in 100..300_000)) do
       {:ok, opts}
     else
       _ -> invalid()
@@ -85,7 +87,12 @@ defmodule Doqx.Options do
 
     transport(config, 0) ++
       extra ++
-      [verify: :peer, server_name: config.host, timeout: config.connect_timeout]
+      [
+        verify: :peer,
+        server_name: config.host,
+        timeout: config.connect_timeout,
+        keep_alive_interval: config.keep_alive_interval
+      ]
   end
 
   def listener_transport(config) do

@@ -1,5 +1,7 @@
 defmodule Doqx.ListenerTest do
   use ExUnit.Case, async: true
+  import ExUnit.CaptureLog
+  @moduletag :capture_log
   alias Doqx.{Error, Message, Record, Wire}
   alias Doqx.DNS.{Codec, Padding}
   alias Doqx.TestPeer, as: Peer
@@ -83,6 +85,39 @@ defmodule Doqx.ListenerTest do
 
     assert {:ok, %{rcode: :refused}} = Doqx.resolve(client, "refuse.test", :a)
     assert {:ok, %{rcode: :noerror}} = Doqx.resolve(client, "sibling.test", :a)
+  end
+
+  test "T04 handler failures are logged without their details", ctx do
+    {_, port} = listener(ctx, :failures)
+    client = connect(ctx, port)
+
+    log =
+      capture_log(fn ->
+        for name <- ~w(crash.test kill.test invalid.test),
+            do: assert({:ok, %{rcode: :servfail}} = Doqx.resolve(client, name, :a))
+      end)
+
+    assert log =~ "Doqx.ListenerTest.Handler raised RuntimeError"
+    assert log =~ "test/integration/listener_test.exs:"
+    assert log =~ "Doqx.ListenerTest.Handler was killed"
+    assert log =~ "Doqx.ListenerTest.Handler returned an invalid value"
+    refute log =~ "private callback failure"
+    refute log =~ "crash.test"
+    refute log =~ "bad_return"
+  end
+
+  test "T07 unexpected messages leave the listener running", ctx do
+    {listener, port} = listener(ctx, :failures)
+    client = connect(ctx, port)
+    %{admission: admission} = :sys.get_state(listener)
+
+    for pid <- [listener, admission] do
+      send(pid, :unexpected)
+      send(pid, {:EXIT, self(), :unexpected})
+      assert _ = :sys.get_state(pid)
+    end
+
+    assert {:ok, %{answers: [_]}} = Doqx.resolve(client, "example.test", :a)
   end
 
   test "T04 reset before FIN terminates only the affected stream without dispatch", ctx do

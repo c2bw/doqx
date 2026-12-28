@@ -1,8 +1,12 @@
 defmodule Doqx.Client do
   @moduledoc """
   Supervised DoQ connection owner. Pass `:host` and optionally `:name` in the
-  child options. The child restarts after abnormal exit. Resolve its registered
-  name or reacquire its PID from the supervisor after a restart.
+  child options, along with any option of `Doqx.connect/2`.
+
+  The client connects when it starts. If the connection is later lost, for example
+  to an idle timeout, queries in flight fail and the next query reconnects. Set
+  `:keep_alive_interval` to hold an idle connection open. `Doqx.close/1` stops
+  the client for good.
   """
   use GenServer
 
@@ -156,34 +160,43 @@ defmodule Doqx.Client do
   @impl true
   def init({config, creator}) do
     Process.flag(:trap_exit, true)
-    started = Transport.now()
     owner_monitor = if creator, do: Process.monitor(creator)
+
+    with {:ok, conn} <- dial(config), :ok <- watch(conn) do
+      {:ok,
+       %{
+         conn: conn,
+         config: config,
+         creator: owner_monitor,
+         pending: %{},
+         monitors: %{},
+         connector: nil,
+         waiting: []
+       }}
+    else
+      {:error, error} -> {:stop, error}
+    end
+  end
+
+  defp dial(config) do
+    started = Transport.now()
     host = config.bootstrap_ip || config.host
 
     result =
-      case Quicx.connect(host, config.port, Options.client_transport(config)) do
-        {:ok, conn} -> initialize_connection(conn)
+      with {:ok, conn} <- Quicx.connect(host, config.port, Options.client_transport(config)) do
+        negotiated(conn)
+      else
         {:error, reason} -> {:error, Transport.error(:connect, reason)}
       end
 
     Doqx.Telemetry.stop(:connection, started, result, %{role: :client})
-
-    case result do
-      {:ok, conn} ->
-        {:ok, %{conn: conn, config: config, creator: owner_monitor, pending: %{}, monitors: %{}}}
-
-      {:error, error} ->
-        {:stop, error}
-    end
+    result
   end
 
-  defp initialize_connection(conn) do
+  defp negotiated(conn) do
     case Quicx.negotiated_protocol(conn) do
       {:ok, "doq"} ->
-        case Quicx.setopts(conn, notify_close: true, active_streams: :once) do
-          :ok -> {:ok, conn}
-          {:error, reason} -> {:error, Transport.error(:connect, reason)}
-        end
+        {:ok, conn}
 
       _ ->
         _ = Quicx.close(conn, 2, "")
@@ -191,17 +204,73 @@ defmodule Doqx.Client do
     end
   end
 
+  defp watch(conn) do
+    case Quicx.setopts(conn, notify_close: true, active_streams: :once) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        # Quicx keeps a connection open until its owner closes it or exits.
+        _ = Quicx.close(conn, 1, "")
+        {:error, Transport.error(:connect, reason)}
+    end
+  end
+
+  # Dials in a separate process so that the owner stays responsive.
+  defp reconnect(%{connector: nil, config: config} = state) do
+    owner = self()
+
+    connector =
+      spawn_link(fn ->
+        result = with {:ok, conn} <- dial(config), do: hand_over(conn, owner)
+        send(owner, {:connected, self(), result})
+      end)
+
+    %{state | connector: connector}
+  end
+
+  defp reconnect(state), do: state
+
+  defp hand_over(conn, owner) do
+    case Quicx.controlling_process(conn, owner) do
+      :ok -> {:ok, conn}
+      {:error, reason} -> {:error, Transport.error(:connect, reason)}
+    end
+  end
+
   @impl true
   def handle_call(:defaults, _from, state),
     do: {:reply, {:ok, state.config.timeout, state.config.max_payload}, state}
 
-  def handle_call({:admit, ref, reply, deadline}, {caller, _}, state) do
+  def handle_call({:admit, _, _, _} = request, from, %{conn: nil} = state) do
+    waiting =
+      Enum.filter(state.waiting, fn {_, {_, _, _, due}} -> Transport.remaining(due) > 0 end)
+
+    if length(waiting) >= state.config.max_in_flight do
+      error = Error.new(:overloaded, :admission, :client_capacity, 4)
+      {:reply, {:error, error}, %{state | waiting: waiting}}
+    else
+      {:noreply, reconnect(%{state | waiting: [{from, request} | waiting]})}
+    end
+  end
+
+  def handle_call({:admit, _, _, _} = request, from, state) do
+    {reply, state} = admit(request, from, state)
+    {:reply, reply, state}
+  end
+
+  def handle_call(:close, _from, state) do
+    state = shutdown(state, Error.new(:closed, :query, :administrative_close), 0)
+    {:stop, :normal, :ok, state}
+  end
+
+  defp admit({:admit, ref, reply, deadline}, {caller, _}, state) do
     cond do
       Transport.remaining(deadline) == 0 ->
-        {:reply, {:error, Error.new(:timeout, :admission, :deadline)}, state}
+        {{:error, Error.new(:timeout, :admission, :deadline)}, state}
 
       map_size(state.pending) >= state.config.max_in_flight ->
-        {:reply, {:error, Error.new(:overloaded, :admission, :client_capacity, 4)}, state}
+        {{:error, Error.new(:overloaded, :admission, :client_capacity, 4)}, state}
 
       true ->
         owner = self()
@@ -229,20 +298,19 @@ defmodule Doqx.Client do
           })
 
         state = %{state | pending: Map.put(state.pending, ref, entry), monitors: monitors}
-        {:reply, {:ok, owner, worker}, state}
+        {{:ok, owner, worker}, state}
     end
   end
 
-  def handle_call(:close, _from, state) do
-    state = shutdown(state, Error.new(:closed, :query, :administrative_close), 0)
-    {:stop, :normal, :ok, state}
-  end
-
   @impl true
-  def handle_info({:transaction, ref, {:error, %Error{kind: :protocol} = error}}, state) do
-    if Map.has_key?(state.pending, ref),
-      do: {:stop, :normal, shutdown(state, error, 2)},
-      else: {:noreply, state}
+  def handle_info({:violation, ref, worker, error}, state) do
+    if Map.has_key?(state.pending, ref) do
+      disconnect(state, error, 2)
+    else
+      # Its connection is already closed, so the worker can release its stream.
+      send(worker, {:doqx_cancel, error})
+      {:noreply, state}
+    end
   end
 
   def handle_info({:transaction, ref, result}, state),
@@ -284,11 +352,36 @@ defmodule Doqx.Client do
         do: Error.new(:closed, :query, :idle_timeout),
         else: Transport.error(:query, reason)
 
-    {:stop, :normal, shutdown(state, error, 0)}
+    disconnect(state, error, 0)
   end
 
   def handle_info({:quicx, conn, {:stream, _}}, %{conn: conn} = state) do
-    {:stop, :normal, shutdown(state, Error.protocol(:connect, :illegal_stream), 2)}
+    disconnect(state, Error.protocol(:connect, :illegal_stream), 2)
+  end
+
+  def handle_info({:connected, connector, result}, %{connector: connector} = state) do
+    state = %{state | connector: nil}
+
+    with {:ok, conn} <- result, :ok <- watch(conn) do
+      waiting = Enum.reverse(state.waiting)
+
+      state =
+        Enum.reduce(waiting, %{state | conn: conn, waiting: []}, fn {from, request}, state ->
+          {reply, state} = admit(request, from, state)
+          GenServer.reply(from, reply)
+          state
+        end)
+
+      {:noreply, state}
+    else
+      {:error, error} -> {:noreply, release_waiting(state, error)}
+    end
+  end
+
+  def handle_info({:EXIT, connector, _}, %{connector: connector} = state)
+      when connector != nil do
+    error = Error.new(:internal, :connect, :connector_down, 1)
+    {:noreply, release_waiting(%{state | connector: nil}, error)}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
@@ -302,13 +395,26 @@ defmodule Doqx.Client do
   defp cancel(entry),
     do: send(entry.worker, {:doqx_cancel, Error.new(:cancelled, :query, :caller_down, 3)})
 
+  # A supervised client outlives its connection. A standalone one ends with it.
+  defp disconnect(%{creator: nil} = state, error, code),
+    do: {:noreply, %{shutdown(state, error, code) | conn: nil}}
+
+  defp disconnect(state, error, code), do: {:stop, :normal, shutdown(state, error, code)}
+
   defp shutdown(state, error, code) do
-    _ = Quicx.close(state.conn, code, "")
+    if state.conn, do: Quicx.close(state.conn, code, "")
+    if state.connector, do: Process.exit(state.connector, :kill)
+    state = release_waiting(state, error)
 
     Enum.reduce(state.pending, state, fn {ref, entry}, acc ->
       send(entry.worker, {:doqx_cancel, error})
       complete(acc, ref, {:error, error})
     end)
+  end
+
+  defp release_waiting(state, error) do
+    Enum.each(state.waiting, fn {from, _} -> GenServer.reply(from, {:error, error}) end)
+    %{state | waiting: []}
   end
 
   defp complete(state, ref, result) do

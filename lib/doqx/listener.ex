@@ -71,6 +71,8 @@ defmodule Doqx.Listener do
   def handle_info({:EXIT, pid, _}, state) when pid == state.listener or pid == state.admission,
     do: {:stop, :listener_child_down, state}
 
+  def handle_info(_message, state), do: {:noreply, state}
+
   @impl true
   def terminate(_reason, state) do
     stop(state.listener, state.drain + 5_000)

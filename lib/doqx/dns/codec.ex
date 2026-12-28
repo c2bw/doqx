@@ -9,7 +9,7 @@ defmodule Doqx.DNS.Codec do
 
   def decode(packet) when is_binary(packet) and byte_size(packet) in 12..65_535 do
     case packet do
-      <<id::16, qr::1, opcode::4, aa::1, tc::1, rd::1, ra::1, 0::1, ad::1, cd::1, rcode::4,
+      <<id::16, qr::1, opcode::4, aa::1, tc::1, rd::1, ra::1, _z::1, ad::1, cd::1, rcode::4,
         qd::16, an::16, ns::16, ar::16, _::binary>> ->
         ensure(qd + an + ns + ar <= @max_entries, :section_limit)
 

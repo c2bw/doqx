@@ -2,29 +2,32 @@
 
 ## Client execution
 
-A GenServer owns the Quicx connection. A standalone client monitors the process
-that called `Doqx.connect/2`. A `Doqx.Client` child has a transient restart
-policy. Abnormal owner exits can restart the child and establish a new
-connection. Normal network closure and administrative close terminate the
-child normally. To connect again after a normal exit, explicitly restart the
-child or start a new one. Use a registered name, the supervisor's child list,
-or a provided child ID to find the current process. In-flight queries terminate
-with the old connection.
+A GenServer owns the Quicx connection. A client from `Doqx.connect/2` monitors
+the process that created it, and ends with that process or with its connection.
+
+A `Doqx.Client` child outlives its connections. It connects before `start_link/1`
+returns, so an unreachable resolver fails the start. When a connection is lost,
+queries in flight fail, and the next query makes the client dial again. Dialing
+happens in a linked process, so the client can still be closed meanwhile.
+Queries that arrive while it dials share that attempt, up to `max_in_flight`,
+and get its error if it fails. The query after that starts a new attempt.
+`Doqx.close/1` ends the child normally, and its transient restart policy leaves
+it stopped.
 
 Callers serialize DNS in their own processes. The owner admits only a small
 request with a reference, reply alias and absolute deadline. An admitted worker
-receives the framed payload directly, owns its stream, and waits for FIN.
-The owner monitors each worker and caller, removes monitors on completion,
-and sends one terminal result through the caller's alias. Workers ask Quicx for
-a message when the server stops reading the query, so a STOP_SENDING that
-arrives before the complete response is a protocol failure even if the query
-was already delivered. A caller entering
-the wait stage monitors the owner. Protocol failure closes the connection
-before releasing waiters. Caller death signals cancellation to the worker.
-Opens and delivery checks use short native waits. Writes use one asynchronous
-submission. A partially accepted write is abandoned with STOP_SENDING and
-RESET_STREAM as appropriate. The worker keeps a single absolute deadline,
-with a shorter FIN deadline once an entire body arrives.
+receives the framed payload directly, owns its stream, and waits for FIN. The
+owner monitors each worker and caller, removes monitors on completion, and
+sends one terminal result through the caller's alias. Workers ask Quicx for a
+message when the server stops reading the query, so a STOP_SENDING that arrives
+before the complete response is a protocol failure even if the query was
+already delivered. A caller entering the wait stage monitors the owner.
+Protocol failure closes the connection before releasing waiters. Caller death
+signals cancellation to the worker. Opens and delivery checks use short native
+waits. Writes use one asynchronous submission. A partially accepted write is
+abandoned with STOP_SENDING and RESET_STREAM as appropriate. The worker keeps a
+single absolute deadline, with a shorter FIN deadline once an entire body
+arrives.
 
 ## Listener execution
 
@@ -61,13 +64,15 @@ exits. Finished responses are delivered using Quicx's drain operation.
 ## Error scope
 
 Protocol violations are connection-scoped and use code 2. DNS response codes
-are application results. Handler exceptions, invalid results and handler
-timeouts yield SERVFAIL where a valid response can be encoded. If encoding
-still fails after the fallback, the response half resets with code 1. Ordinary
-stream resets fail only the associated transactions. Unrecognized or
-contextually unexpected application codes map to code 5. Administrative close
-uses code 0. A server read stalled before a complete DNS frame may also close
-with code 0 under the local dangling-stream policy.
+are application results. A client treats a response it cannot decode as a
+failure of that query alone. A nonzero ID, EDNS TCP Keepalive or a question
+that does not match is still a protocol violation. Handler exceptions, invalid
+results and handler timeouts yield SERVFAIL where a valid response can be
+encoded. If encoding still fails after the fallback, the response half resets
+with code 1. Ordinary stream resets fail only the associated transactions.
+Unrecognized or contextually unexpected application codes map to code 5.
+Administrative close uses code 0. A server read stalled before a complete DNS
+frame may also close with code 0 under the local dangling-stream policy.
 
 The framer retains one split prefix byte and bounded body fragments. It
 rejects surplus bytes before DNS decoding and assembles the DNS body once.

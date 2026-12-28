@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 — 2026-12-28
+
+* Supervised clients (`Doqx.Client`) reconnect on the next query after losing their connection. Before, an idle timeout stopped them for good.
+* Added `:keep_alive_interval` to clients, which holds an idle connection open.
+* A response that cannot be decoded fails only its own query, with an `:unsupported` error. Before, it closed the connection and failed every query on it.
+* Names may contain any byte. Dots and backslashes inside a label are written `\.` and `\\`, and bytes that are not printable ASCII as `\DDD`. Handlers can now receive such names.
+* Compressed SRV targets are accepted, and the reserved header bit is ignored.
+* A handler reply with EDNS data no longer becomes SERVFAIL when the query had none. The EDNS data is dropped.
+* Handler crashes and invalid return values are logged, without messages or arguments that could contain query data.
+* Unexpected messages no longer stop the listener.
+* Requires Quicx 0.1.3, which fixes a listener crash at `:max_connections` and connects faster to resolvers that are only reachable over IPv6.
+
 ## 0.1.0 — 2026-12-28
 
 First release.

@@ -1,6 +1,8 @@
 defmodule Doqx.Server.Transaction do
   @moduledoc false
 
+  require Logger
+
   alias Doqx.{DNS, Error, Message, Telemetry, Transport, Wire}
 
   def run(owner, config, peer) do
@@ -112,12 +114,20 @@ defmodule Doqx.Server.Transaction do
           result =
             try do
               case module.handle_query(request, context, state) do
-                {:ok, %Message{} = reply} -> {:ok, reply}
-                {:error, rcode} -> {:ok, Message.reply(request, rcode: rcode)}
-                _ -> {:error, Error.new(:internal, :handler, :invalid_return)}
+                {:ok, %Message{} = reply} ->
+                  {:ok, reply}
+
+                {:error, rcode} ->
+                  {:ok, Message.reply(request, rcode: rcode)}
+
+                _ ->
+                  Logger.error("Doqx handler #{inspect(module)} returned an invalid value")
+                  {:error, Error.new(:internal, :handler, :invalid_return)}
               end
             catch
-              _, _ -> {:error, Error.new(:internal, :handler, :callback_failure)}
+              kind, reason ->
+                log_failure(module, kind, reason, __STACKTRACE__)
+                {:error, Error.new(:internal, :handler, :callback_failure)}
             end
 
           send(parent, {ref, result})
@@ -125,7 +135,16 @@ defmodule Doqx.Server.Transaction do
         [:link, :monitor]
       )
 
-    result = await_handler(stream, ref, monitor, owner_monitor, deadline)
+    result =
+      case await_handler(stream, ref, monitor, owner_monitor, deadline) do
+        :handler_down ->
+          Logger.error("Doqx handler #{inspect(module)} was killed")
+          {:error, Error.new(:internal, :handler, :callback_failure)}
+
+        result ->
+          result
+      end
+
     may_stop(handler)
     Process.demonitor(monitor, [:flush])
     Telemetry.stop(:handler, started, result, %{role: :server})
@@ -151,13 +170,35 @@ defmodule Doqx.Server.Transaction do
         cancelled()
 
       {:DOWN, ^monitor, :process, _, _} ->
-        {:error, Error.new(:internal, :handler, :callback_failure)}
+        :handler_down
 
       {^ref, result} ->
         result
     after
       Transport.remaining(deadline) -> {:error, Error.new(:timeout, :handler, :deadline)}
     end
+  end
+
+  # Exception messages, exit reasons and arguments can contain query data, so log
+  # only what failed and where.
+  defp log_failure(module, kind, reason, stacktrace) do
+    failure =
+      case kind do
+        :error -> "raised #{inspect(Exception.normalize(:error, reason, stacktrace).__struct__)}"
+        :exit -> "exited"
+        :throw -> "threw a value"
+      end
+
+    stacktrace =
+      Enum.map(stacktrace, fn
+        {m, f, args, location} when is_list(args) -> {m, f, length(args), location}
+        entry -> entry
+      end)
+
+    Logger.error([
+      "Doqx handler #{inspect(module)} #{failure}\n",
+      Exception.format_stacktrace(stacktrace)
+    ])
   end
 
   defp may_stop(pid) do

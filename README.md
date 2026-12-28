@@ -24,7 +24,7 @@ message.answers
 ```elixir
 def deps do
   [
-    {:doqx, "~> 0.1.0"}
+    {:doqx, "~> 0.1.1"}
   ]
 end
 ```
@@ -52,11 +52,11 @@ is 853.
 
 Every DNS response is `{:ok, %Doqx.Message{}}`, including NXDOMAIN, REFUSED and
 SERVFAIL, so check `rcode`. Transport and local failures are
-`{:error, %Doqx.Error{}}`. The client does not retry, reconnect or fall back to
-another protocol.
+`{:error, %Doqx.Error{}}`. Failed queries are not retried, and there is no
+fallback to another protocol.
 
-A client closes when the process that created it exits. To supervise one
-instead, give it a name:
+A client from `Doqx.connect/2` ends with its connection, or when the process
+that created it exits. For a long-lived client, supervise one and give it a name:
 
 ```elixir
 children = [
@@ -66,8 +66,9 @@ children = [
 Doqx.resolve(MyResolver, "example.com", :a)
 ```
 
-See [client execution](guides/architecture.md#client-execution) for when a
-supervised client restarts.
+It connects when it starts and, if the connection is lost, again on the next
+query. Connections close after 30 idle seconds by default. Set
+`:keep_alive_interval` to hold one open.
 
 ## Listener
 
@@ -96,7 +97,7 @@ children = [
 
 The listener binds to `127.0.0.1` unless you set `:ip`. It does no recursive
 resolution or caching. A handler that crashes or runs too long produces
-SERVFAIL.
+SERVFAIL, and crashes are logged.
 
 ## Supported DNS
 
@@ -106,9 +107,10 @@ SERVFAIL.
 * EDNS(0).
 
 Zone transfers, other operations, signed messages (TSIG and SIG), session
-resumption and 0-RTT are not supported. Names must be ASCII without escapes, and
-decoded names end with a dot. DNSSEC records are passed through but not
-validated.
+resumption and 0-RTT are not supported. Decoded names end with a dot. Inside a
+label, `\.` is a dot, `\\` a backslash and `\DDD` any other byte that is not
+printable ASCII. Convert internationalized names to their ASCII form first.
+DNSSEC records are passed through but not validated.
 
 ## Example
 

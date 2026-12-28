@@ -3,7 +3,7 @@ defmodule Doqx.DNSTest do
   doctest Doqx.Message
 
   alias Doqx.{DNS, Message, Question, Record}
-  alias Doqx.DNS.{Codec, Padding}
+  alias Doqx.DNS.{Codec, Name, Padding}
 
   # Independently constructed RFC 1035 response with an owner pointer to the question.
   @compressed Base.decode16!(
@@ -36,7 +36,10 @@ defmodule Doqx.DNSTest do
           "bad..test",
           "è.test",
           <<0>>,
-          "back\\slash"
+          "with space",
+          "trailing\\",
+          "short\\25",
+          "range\\256"
         ] do
       assert {:error, :invalid_name} = Codec.encode(query(name))
     end
@@ -49,6 +52,42 @@ defmodule Doqx.DNSTest do
     assert {:error, :trailing_dns_bytes} = Codec.decode(@compressed <> <<0>>)
     assert {:error, _} = Codec.decode(binary_part(@compressed, 0, byte_size(@compressed) - 1))
     assert {:error, :section_limit} = Codec.decode(<<0::32, 65_535::16, 0::48>>)
+  end
+
+  test "D01 names with unusual bytes round-trip in escaped form" do
+    for {label, text} <- [
+          {"john.doe", "john\\.doe"},
+          {"My Printer", "My\\032Printer"},
+          {"back\\slash", "back\\\\slash"},
+          {<<0, 200, ?1>>, "\\000\\2001"}
+        ] do
+      name = text <> ".test."
+      wire = <<byte_size(label), label::binary, 4, "test", 0>>
+      assert IO.iodata_to_binary(Name.encode(name)) == wire
+      assert {^name, _, _} = Name.decode(wire, 0, byte_size(wire), MapSet.new())
+    end
+
+    assert Name.equal?("a\\.B.test", "A\\046b.test.")
+    refute Name.equal?("a\\.b.test", "a.b.test")
+
+    # 255 wire bytes, each written as four characters.
+    labels = for size <- [63, 63, 63, 61], do: :binary.copy(<<255>>, size)
+    wire = IO.iodata_to_binary([for(l <- labels, do: [byte_size(l), l]), 0])
+    assert {name, 255, _} = Name.decode(wire, 0, 255, MapSet.new())
+    assert IO.iodata_to_binary(Name.encode(name)) == wire
+  end
+
+  test "D01 the reserved header bit is ignored" do
+    <<id::16, flags::16, rest::binary>> = @compressed
+    reserved = <<id::16, Bitwise.bor(flags, 0x40)::16, rest::binary>>
+    assert Codec.decode(reserved) == Codec.decode(@compressed)
+  end
+
+  test "D02 SRV targets may be compressed" do
+    <<head::binary-size(30), _::binary>> = @compressed
+    srv = <<1::16, 2::16, 853::16, 0xC00C::16>>
+    packet = head <> <<0xC00C::16, 33::16, 1::16, 60::32, byte_size(srv)::16>> <> srv
+    assert {:ok, %{answers: [%{data: {1, 2, 853, "Example.test."}}]}} = Codec.decode(packet)
   end
 
   test "D02 common record data and opaque RDATA survive, including large and negative answers" do
@@ -126,6 +165,16 @@ defmodule Doqx.DNSTest do
 
     assert {:error, :edns_keepalive} =
              DNS.encode_query(%{req | edns: %{Padding.edns() | options: [{11, <<>>}]}}, 65_535)
+  end
+
+  test "D03 a handler's EDNS data is dropped when the request had none" do
+    record = %Record{name: "Example.test.", type: :a, data: {192, 0, 2, 1}}
+    reply = Message.reply(query(), answers: [record], edns: Padding.edns())
+    assert {:ok, bytes} = DNS.encode_response(reply, query(), 65_535)
+    assert {:ok, %{edns: nil, answers: [^record]}} = Codec.decode(bytes)
+
+    assert {:error, :missing_edns} =
+             DNS.encode_response(%{reply | rcode: :badvers}, query(), 65_535)
   end
 
   test "D04 unsupported and invalid queries are rejected before serialization" do

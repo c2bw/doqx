@@ -163,6 +163,38 @@ defmodule Doqx.ClientTest do
     assert_receive {:closed, {:ok, {:peer_closed, 2, ""}}}, 1_000
   end
 
+  test "T04 an undecodable response fails only its own query", ctx do
+    client =
+      connect(ctx, fn conn ->
+        {:ok, stream} = Quicx.accept_stream(conn)
+        {query, _} = Peer.read!(stream)
+        {:ok, sibling} = Quicx.accept_stream(conn)
+        {other, _} = Peer.read!(sibling)
+
+        {:ok, <<head::binary-size(6), 0::16, rest::binary>>} =
+          Doqx.DNS.Codec.encode(Message.reply(query))
+
+        # An A record with three address bytes.
+        bad = <<head::binary, 1::16, rest::binary, 0, 1::16, 1::16, 0::32, 3::16, 1, 2, 3>>
+        {:ok, frame} = Doqx.Wire.encode(bad)
+        :ok = Quicx.send(stream, frame, fin: true)
+        receive do: (:answer_sibling -> :ok)
+        :ok = Quicx.send(sibling, Peer.answer(other, {192, 0, 2, 2}), fin: true)
+        Quicx.wait_closed(conn)
+      end)
+
+    tasks =
+      for _ <- 1..2, do: Task.async(fn -> Doqx.resolve(client, "example.test", :a) end)
+
+    # Which query opens the first stream is not fixed.
+    assert_receive {ref, {:error, %Error{kind: :unsupported, reason: :invalid_rdata}}}, 1_000
+    Process.demonitor(ref, [:flush])
+    send(peer_pid(), :answer_sibling)
+    [sibling] = Enum.reject(tasks, &(&1.ref == ref))
+    assert {:ok, %{answers: [%{data: {192, 0, 2, 2}}]}} = Task.await(sibling)
+    assert :ok = Doqx.close(client)
+  end
+
   test "T06 capacity is refused before opening another stream", ctx do
     test = self()
 

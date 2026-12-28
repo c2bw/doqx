@@ -26,8 +26,8 @@ defmodule Doqx.Client.Transaction do
     Telemetry.stop(:query, started, result, %{role: :client}, bytes)
   end
 
-  defp report(owner, ref, monitor, {:fatal, stream, result}) do
-    send(owner, {:transaction, ref, result})
+  defp report(owner, ref, monitor, {:fatal, stream, {:error, error} = result}) do
+    send(owner, {:violation, ref, self(), error})
     Transport.release_after_close(stream, monitor)
     result
   end
@@ -165,11 +165,13 @@ defmodule Doqx.Client.Transaction do
          :ok <- DNS.response_profile(message, request) do
       {:ok, message}
     else
-      {:error, reason} when reason in [:signed_message, :unsupported_rdata] ->
-        {:error, Error.new(:unsupported, :decode, reason)}
-
-      {:error, reason} ->
+      {:error, reason} when reason in [:nonzero_id, :edns_keepalive, :response_mismatch] ->
         {:error, Error.protocol(:decode, reason)}
+
+      # DNS content this codec cannot represent says nothing about the connection,
+      # so sibling queries continue.
+      {:error, reason} ->
+        {:error, Error.new(:unsupported, :decode, reason)}
     end
   end
 

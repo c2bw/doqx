@@ -50,7 +50,7 @@ defmodule Doqx.DNS.Rdata do
         {{preference, target}, known}
 
       {33, _, <<priority::16, weight::16, port::16, _::binary>>} ->
-        {target, known} = read_name(packet, start + 6, stop, known, false)
+        {target, known} = read_name(packet, start + 6, stop, known, true)
         {{priority, weight, port, target}, known}
 
       {6, _, _} ->
