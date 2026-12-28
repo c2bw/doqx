@@ -10,7 +10,7 @@ defmodule Doqx.Client do
   """
   use GenServer
 
-  alias Doqx.{DNS, Error, Message, Options, Question, Transport, Wire}
+  alias Doqx.{DNS, Error, Message, Options, Question, Telemetry, Transport, Wire}
   alias Doqx.Client.Transaction
 
   @doc "Starts a linked owner and authenticates the resolver before returning."
@@ -48,7 +48,7 @@ defmodule Doqx.Client do
           {:error, Error.new(:internal, :connect, :owner_start, 1)}
       end
     else
-      false -> {:error, Error.new(:invalid_options, :options, :invalid_options)}
+      false -> {:error, Error.invalid_option(if(Keyword.keyword?(opts), do: :host))}
       error -> error
     end
   end
@@ -179,7 +179,7 @@ defmodule Doqx.Client do
   end
 
   defp dial(config) do
-    started = Transport.now()
+    started = Telemetry.now()
     host = config.bootstrap_ip || config.host
 
     result =
@@ -189,7 +189,7 @@ defmodule Doqx.Client do
         {:error, reason} -> {:error, Transport.error(:connect, reason)}
       end
 
-    Doqx.Telemetry.stop(:connection, started, result, %{role: :client})
+    Telemetry.stop(:connection, started, result, %{role: :client})
     result
   end
 

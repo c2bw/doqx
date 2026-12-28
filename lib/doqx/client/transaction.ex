@@ -5,7 +5,7 @@ defmodule Doqx.Client.Transaction do
 
   def run(owner, conn, ref, deadline, config) do
     monitor = Process.monitor(owner)
-    started = Transport.now()
+    started = Telemetry.now()
 
     {result, bytes} =
       receive do

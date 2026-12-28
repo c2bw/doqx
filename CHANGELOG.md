@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — 2026-12-28
+
+* **Changed:** telemetry `:duration` is now in native time units, as is usual for `:telemetry`, instead of whole milliseconds. Convert it with `System.convert_time_unit/3`, or use `unit: {:native, :millisecond}` in `Telemetry.Metrics`.
+* **Changed:** error reasons are more precise. TLS errors carry the detail from Quicx, such as `:unknown_ca` or `:key_mismatch`, instead of `:authentication_or_configuration`. An unknown resolver name gives `:host_lookup_failed`, and a failed bind the system's reason, such as `:eaddrinuse`, instead of `:quic_failure`.
+* `:invalid_options` errors name the option in the new `:option` field and in the message.
+* Added `Doqx.Listener.reload_certs/1`, which puts a renewed certificate into use without a restart.
+
 ## 0.1.1 — 2026-12-28
 
 * Supervised clients (`Doqx.Client`) reconnect on the next query after losing their connection. Before, an idle timeout stopped them for good.

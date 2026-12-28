@@ -96,7 +96,9 @@ defmodule Doqx.Transport do
     do: Error.new(:transport, stage, :peer_reset, Error.peer_code(code, [0, 1, 3, 5]))
 
   def error(stage, {:tls, :no_application_protocol}), do: Error.new(:alpn, stage, :negotiation)
-  def error(stage, {:tls, _}), do: Error.new(:tls, stage, :authentication_or_configuration)
+  def error(stage, {:tls, detail}), do: Error.new(:tls, stage, detail)
+  def error(stage, :dns), do: Error.new(:transport, stage, :host_lookup_failed)
   def error(stage, {:partial, _, reason}), do: error(stage, reason)
+  def error(stage, reason) when is_atom(reason), do: Error.new(:transport, stage, reason)
   def error(stage, _), do: Error.new(:transport, stage, :quic_failure)
 end

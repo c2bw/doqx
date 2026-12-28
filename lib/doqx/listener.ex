@@ -2,7 +2,8 @@ defmodule Doqx.Listener do
   @moduledoc """
   A supervised DoQ listener. Requires `:certfile`, `:keyfile` and
   `:handler` (a `{module, state}` pair). Defaults to loopback UDP port 853.
-  Use port 0 for an ephemeral bind and discover it with `sockname/1`.
+  Use port 0 for an ephemeral bind and discover it with `sockname/1`. Call
+  `reload_certs/1` after renewing the certificate.
   """
   use GenServer
   alias Doqx.{Options, Transport}
@@ -37,6 +38,23 @@ defmodule Doqx.Listener do
     :exit, _ -> {:error, Transport.error(:listen, :closed)}
   end
 
+  @doc """
+  Reads the configured `:certfile` and `:keyfile` again and uses them for new
+  connections. Existing connections continue undisturbed.
+
+  If the files are unreadable, invalid or do not match each other, returns an error
+  and keeps using the current certificate.
+  """
+  @spec reload_certs(GenServer.server()) :: :ok | {:error, Doqx.Error.t()}
+  def reload_certs(listener) do
+    {quicx, files} = GenServer.call(listener, :certs)
+
+    with {:error, reason} <- Quicx.Listener.reload_certs(quicx, files),
+         do: {:error, Transport.error(:reload, reason)}
+  catch
+    :exit, _ -> {:error, Transport.error(:reload, :closed)}
+  end
+
   @impl true
   def init(config) do
     Process.flag(:trap_exit, true)
@@ -55,7 +73,16 @@ defmodule Doqx.Listener do
            close_codes: [normal: 0, crashed: 1, full: 4, shutdown: 0]
          ) do
       {:ok, listener} ->
-        {:ok, %{listener: listener, admission: admission, drain: config.drain_timeout}}
+        {:ok,
+         %{
+           listener: listener,
+           admission: admission,
+           drain: config.drain_timeout,
+           certs: [certfile: config.certfile, keyfile: config.keyfile]
+         }}
+
+      {:error, :bind} ->
+        {:stop, Transport.error(:listen, bind_error(config))}
 
       {:error, reason} ->
         {:stop, Transport.error(:listen, reason)}
@@ -67,11 +94,27 @@ defmodule Doqx.Listener do
     {:reply, Quicx.Listener.sockname(state.listener), state}
   end
 
+  def handle_call(:certs, _from, state), do: {:reply, {state.listener, state.certs}, state}
+
   @impl true
   def handle_info({:EXIT, pid, _}, state) when pid == state.listener or pid == state.admission,
     do: {:stop, :listener_child_down, state}
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  # Quicx does not say why binding failed, so ask the system.
+  defp bind_error(%{ip: ip, port: port}) do
+    family = if tuple_size(ip) == 8, do: :inet6, else: :inet
+
+    case :gen_udp.open(port, [family, ip: ip]) do
+      {:ok, socket} ->
+        :gen_udp.close(socket)
+        :bind
+
+      {:error, reason} ->
+        reason
+    end
+  end
 
   @impl true
   def terminate(_reason, state) do

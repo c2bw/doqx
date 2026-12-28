@@ -7,7 +7,7 @@ defmodule Doqx.Server.Connection do
 
   @impl true
   def handle_connection(conn, {config, admission}) do
-    started = Transport.now()
+    started = Telemetry.now()
 
     with {:ok, "doq"} <- Quicx.negotiated_protocol(conn),
          :ok <- Quicx.setopts(conn, active_streams: :once, notify_close: true) do

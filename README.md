@@ -24,7 +24,7 @@ message.answers
 ```elixir
 def deps do
   [
-    {:doqx, "~> 0.1.1"}
+    {:doqx, "~> 0.1.2"}
   ]
 end
 ```
@@ -97,7 +97,8 @@ children = [
 
 The listener binds to `127.0.0.1` unless you set `:ip`. It does no recursive
 resolution or caching. A handler that crashes or runs too long produces
-SERVFAIL, and crashes are logged.
+SERVFAIL, and crashes are logged. After renewing the certificate files, call
+`Doqx.Listener.reload_certs/1` to use them without a restart.
 
 ## Supported DNS
 

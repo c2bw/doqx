@@ -425,6 +425,8 @@ defmodule Doqx.ClientTest do
         {:ok, next} = Quicx.accept_stream(conn)
         Peer.read!(next)
         Quicx.close(conn, 99, "arbitrary peer detail")
+        # Dropping an unfinished stream could reset it before the connection closes.
+        _ = Quicx.close(next)
       end)
 
     assert {:error, %Error{kind: :transport, reason: :peer_reset, code: 5}} =

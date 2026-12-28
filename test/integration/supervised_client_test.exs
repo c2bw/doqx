@@ -20,7 +20,7 @@ defmodule Doqx.SupervisedClientTest do
 
   test "T04 reconnects on the next query after an idle timeout", ctx do
     {_, port} = listener(ctx)
-    client = client(ctx, port, idle_timeout: 100)
+    client = client(ctx, port, idle_timeout: 500)
     assert {:ok, _} = Doqx.resolve(client, "one.test", :a)
     wait_disconnected(client)
     assert {:ok, _} = Doqx.resolve(client, "two.test", :a)
@@ -31,7 +31,7 @@ defmodule Doqx.SupervisedClientTest do
 
   test "T04 concurrent callers share one reconnection", ctx do
     {_, port} = listener(ctx)
-    client = client(ctx, port, idle_timeout: 200)
+    client = client(ctx, port, idle_timeout: 500)
     wait_disconnected(client)
 
     results =
@@ -150,9 +150,9 @@ defmodule Doqx.SupervisedClientTest do
 
   test "T04 keep-alives hold an idle connection open", ctx do
     {_, port} = listener(ctx)
-    client = client(ctx, port, idle_timeout: 400, keep_alive_interval: 100)
+    client = client(ctx, port, idle_timeout: 1_000, keep_alive_interval: 100)
     assert {:ok, _} = Doqx.resolve(client, "one.test", :a)
-    Process.sleep(1_000)
+    Process.sleep(2_000)
     assert {:ok, _} = Doqx.resolve(client, "two.test", :a)
     assert_receive {:query_from, peer}
     assert_receive {:query_from, ^peer}

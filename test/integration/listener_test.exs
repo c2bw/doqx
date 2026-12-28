@@ -106,6 +106,39 @@ defmodule Doqx.ListenerTest do
     refute log =~ "bad_return"
   end
 
+  test "T01 reloading certificates affects new connections only", ctx do
+    renewed = Doqx.TestCertificates.create()
+    certfile = Path.join(renewed.dir, "live.pem")
+    keyfile = Path.join(renewed.dir, "live-key.pem")
+    File.cp!(ctx.cert, certfile)
+    File.cp!(ctx.key, keyfile)
+    {listener, port} = listener(ctx, :failures, certfile: certfile, keyfile: keyfile)
+    existing = connect(ctx, port)
+
+    # A half-finished renewal is refused and the old certificate stays in use.
+    File.cp!(renewed.cert, certfile)
+
+    assert {:error, %Error{kind: :tls, stage: :reload, reason: :key_mismatch}} =
+             Doqx.Listener.reload_certs(listener)
+
+    assert {:ok, _} = Doqx.resolve(connect(ctx, port), "old.test", :a)
+
+    File.cp!(renewed.key, keyfile)
+    assert :ok = Doqx.Listener.reload_certs(listener)
+    assert {:ok, _} = Doqx.resolve(connect(renewed, port), "new.test", :a)
+    assert {:ok, _} = Doqx.resolve(existing, "existing.test", :a)
+
+    assert {:error, %Error{kind: :tls}} =
+             Doqx.connect("localhost",
+               bootstrap_ip: {127, 0, 0, 1},
+               port: port,
+               ca_file: ctx.ca
+             )
+
+    :ok = GenServer.stop(listener)
+    assert {:error, %Error{kind: :closed}} = Doqx.Listener.reload_certs(listener)
+  end
+
   test "T07 unexpected messages leave the listener running", ctx do
     {listener, port} = listener(ctx, :failures)
     client = connect(ctx, port)

@@ -11,7 +11,7 @@ defmodule Doqx.Server.Transaction do
 
     receive do
       {:doqx_stream, stream} ->
-        started = Transport.now()
+        started = Telemetry.now()
         {result, bytes} = transact(owner, monitor, stream, config, peer)
         Telemetry.stop(:query, started, result, %{role: :server}, bytes)
 
@@ -102,8 +102,8 @@ defmodule Doqx.Server.Transaction do
   defp invoke(request, stream, config, peer, owner_monitor) do
     parent = self()
     ref = make_ref()
-    started = Transport.now()
-    deadline = started + config.handler_timeout
+    started = Telemetry.now()
+    deadline = Transport.now() + config.handler_timeout
     context = %{request_ref: ref, deadline: deadline, peer: peer}
     {module, state} = config.handler
 

@@ -37,49 +37,52 @@ defmodule Doqx.Options do
                 drain_timeout: 5_000
               ]
 
-  def client(opts) do
-    with {:ok, opts} <- validate(opts, @client),
-         true <-
-           port?(opts.port, 1) and host?(opts.host) and optional?(opts.bootstrap_ip, &ip?/1) and
-             optional?(opts.ca_file, &path?/1) and time?(opts.connect_timeout) and
-             time?(opts.timeout) and
-             optional?(opts.keep_alive_interval, &(&1 in 100..300_000)) do
-      {:ok, opts}
-    else
-      _ -> invalid()
-    end
-  end
-
-  def listener(opts) do
-    with {:ok, opts} <- validate(opts, @listener),
-         true <-
-           port?(opts.port, 0) and ip?(opts.ip) and path?(opts.certfile) and path?(opts.keyfile) and
-             handler?(opts.handler) and opts.max_connections in 1..100_000 and
-             opts.max_pending_handshakes in 1..65_535 and opts.max_global in 1..100_000 and
-             Enum.all?(
-               [
-                 opts.handshake_timeout,
-                 opts.read_timeout,
-                 opts.handler_timeout,
-                 opts.write_timeout,
-                 opts.drain_timeout
-               ],
-               &time?/1
-             ) do
-      {:ok, opts}
-    else
-      _ -> invalid()
-    end
-  end
+  def client(opts), do: validate(opts, @client, &(common(&1) ++ client_checks(&1)))
+  def listener(opts), do: validate(opts, @listener, &(common(&1) ++ listener_checks(&1)))
 
   def query(opts, defaults) do
-    with true <- Keyword.keyword?(opts) and unique?(opts),
-         true <- not Keyword.has_key?(opts, :timeout) or time?(opts[:timeout]),
-         {:ok, opts} <- Keyword.validate(opts, defaults) do
-      {:ok, opts}
-    else
-      _ -> invalid()
-    end
+    validate(opts, defaults, &[timeout: is_nil(&1.timeout) or time?(&1.timeout)])
+  end
+
+  # Each check pairs an option with whether its value is valid.
+  defp common(config) do
+    [
+      max_in_flight: config.max_in_flight in 1..1024,
+      max_payload: config.max_payload in 468..65_535,
+      idle_timeout: time?(config.idle_timeout),
+      fin_grace: time?(config.fin_grace),
+      name: name?(config.name)
+    ]
+  end
+
+  defp client_checks(config) do
+    [
+      host: host?(config.host),
+      port: port?(config.port, 1),
+      bootstrap_ip: optional?(config.bootstrap_ip, &ip?/1),
+      ca_file: optional?(config.ca_file, &path?/1),
+      connect_timeout: time?(config.connect_timeout),
+      timeout: time?(config.timeout),
+      keep_alive_interval: optional?(config.keep_alive_interval, &(&1 in 100..300_000))
+    ]
+  end
+
+  defp listener_checks(config) do
+    [
+      port: port?(config.port, 0),
+      ip: ip?(config.ip),
+      certfile: path?(config.certfile),
+      keyfile: path?(config.keyfile),
+      handler: handler?(config.handler),
+      max_connections: config.max_connections in 1..100_000,
+      max_pending_handshakes: config.max_pending_handshakes in 1..65_535,
+      max_global: config.max_global in 1..100_000,
+      handshake_timeout: time?(config.handshake_timeout),
+      read_timeout: time?(config.read_timeout),
+      handler_timeout: time?(config.handler_timeout),
+      write_timeout: time?(config.write_timeout),
+      drain_timeout: time?(config.drain_timeout)
+    ]
   end
 
   def client_transport(config) do
@@ -125,16 +128,18 @@ defmodule Doqx.Options do
   def named_options(nil), do: []
   def named_options(name), do: [name: name]
 
-  defp validate(opts, defaults) do
-    with true <- Keyword.keyword?(opts) and unique?(opts),
+  defp validate(opts, defaults, checks) do
+    with true <- Keyword.keyword?(opts),
+         [] <- opts -- Enum.uniq_by(opts, &elem(&1, 0)),
          {:ok, opts} <- Keyword.validate(opts, defaults),
          config = Map.new(opts),
-         true <-
-           config.max_in_flight in 1..1024 and config.max_payload in 468..65_535 and
-             time?(config.idle_timeout) and time?(config.fin_grace) and name?(config.name) do
+         nil <- Enum.find(checks.(config), fn {_, valid?} -> not valid? end) do
       {:ok, config}
     else
-      _ -> :error
+      false -> {:error, Error.invalid_option(nil)}
+      [{repeated, _} | _] -> {:error, Error.invalid_option(repeated)}
+      {:error, [unknown | _]} -> {:error, Error.invalid_option(unknown)}
+      {invalid, _} -> {:error, Error.invalid_option(invalid)}
     end
   end
 
@@ -144,7 +149,6 @@ defmodule Doqx.Options do
   defp name?({:via, module, _}), do: is_atom(module)
   defp name?(_), do: false
 
-  defp unique?(opts), do: length(opts) == map_size(Map.new(opts))
   defp optional?(nil, _), do: true
   defp optional?(value, fun), do: fun.(value)
 
@@ -167,5 +171,4 @@ defmodule Doqx.Options do
     do: Code.ensure_loaded?(module) and function_exported?(module, :handle_query, 3)
 
   defp handler?(_), do: false
-  defp invalid, do: {:error, Error.new(:invalid_options, :options, :invalid_options)}
 end

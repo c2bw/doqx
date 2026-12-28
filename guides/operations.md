@@ -55,11 +55,27 @@ so it adds bandwidth overhead even for peers that use EDNS. A peer can still
 observe timing and packet count. The client pads outbound queries at the DNS
 layer with EDNS.
 
+## Certificate renewal
+
+`Doqx.Listener.reload_certs/1` reads the configured `:certfile` and `:keyfile`
+again. New connections use the new certificate, and existing ones continue. If
+the files are unreadable, invalid or do not match, it returns an error and the
+listener keeps the certificate it has. That makes it safe to call while a
+renewal is half finished, and to try again. Call it from your renewal hook or
+on a timer:
+
+```elixir
+:ok = Doqx.Listener.reload_certs(MyApp.DoqListener)
+```
+
+This needs the listener's `:name` or PID.
+
 ## Telemetry and privacy
 
 DoQx emits `[:doqx, :connection, :stop]`, `[:doqx, :query, :stop]` and
-`[:doqx, :handler, :stop]`. Measurements are `:duration` in monotonic
-milliseconds, `:count` and DNS `:bytes` for transactions. Metadata
+`[:doqx, :handler, :stop]`. Measurements are `:duration` in native time units,
+`:count`, and DNS `:bytes` for transactions. With `Telemetry.Metrics`, use
+`unit: {:native, :millisecond}`. Metadata
 contains `:role` and `:outcome` (an error kind or `:ok`). Connection stop
 measures the client handshake attempt or the server connection lifetime.
 Query stop describes admitted work. Handler stop covers callback execution
