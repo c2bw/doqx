@@ -90,13 +90,14 @@ defmodule Doqx.Listener do
   def init(config) do
     Process.flag(:trap_exit, true)
     {:ok, admission} = Admission.start_link(config.max_global)
+    {connections, max_connections} = connection_limit(config)
 
     case Quicx.Listener.start_link(
            port: config.port,
            transport: Options.listener_transport(config),
            handler: Connection,
-           handler_arg: {config, admission},
-           max_connections: config.max_connections,
+           handler_arg: {config, admission, connections},
+           max_connections: max_connections,
            early_data: false,
            stats_interval: nil,
            shutdown_timeout: config.drain_timeout,
@@ -108,6 +109,7 @@ defmodule Doqx.Listener do
          %{
            listener: listener,
            admission: admission,
+           connections: connections,
            drain: config.drain_timeout,
            certs: [certfile: config.certfile, keyfile: config.keyfile]
          }}
@@ -128,10 +130,20 @@ defmodule Doqx.Listener do
   def handle_call(:certs, _from, state), do: {:reply, {state.listener, state.certs}, state}
 
   @impl true
-  def handle_info({:EXIT, pid, _}, state) when pid == state.listener or pid == state.admission,
-    do: {:stop, :listener_child_down, state}
+  def handle_info({:EXIT, pid, _}, state)
+      when pid in [state.listener, state.admission, state.connections],
+      do: {:stop, :listener_child_down, state}
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  # Quicx counts a connection before anything can reject it. With an acceptor, Doqx
+  # counts the accepted ones itself, and Quicx has room for others to be turned away.
+  defp connection_limit(%{accept: nil, max_connections: max}), do: {nil, max}
+
+  defp connection_limit(%{max_connections: max, max_pending_handshakes: extra}) do
+    {:ok, connections} = Admission.start_link(max)
+    {connections, min(max + extra, 100_000)}
+  end
 
   # Quicx does not say why binding failed, so ask the system.
   defp bind_error(%{ip: ip, port: port}) do
@@ -151,6 +163,7 @@ defmodule Doqx.Listener do
   def terminate(_reason, state) do
     stop(state.listener, state.drain + 5_000)
     stop(state.admission, 500)
+    if state.connections, do: stop(state.connections, 500)
   end
 
   defp stop(pid, timeout) do

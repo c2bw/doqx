@@ -91,13 +91,30 @@ defmodule Doqx.AcceptTest do
 
     for _ <- 1..30, do: assert_receive({:accept, {@other, _}, _}, 5_000)
 
-    for _ <- 1..10 do
-      client = connect_within(ctx, port, System.monotonic_time(:millisecond) + 5_000)
+    # Every attempt succeeds, not just some.
+    for _ <- 1..40 do
+      client = connect(ctx, port)
       assert {:ok, %{rcode: :noerror}} = Doqx.resolve(client, "example.test", :a)
       assert :ok = Doqx.close(client)
     end
 
     assert Enum.all?(flood, &Process.alive?/1)
+  end
+
+  test "T09 accepted peers are still limited by max_connections", ctx do
+    {_, port} = listener(ctx, allow([@local, @other]), max_connections: 1)
+    first = raw(ctx, port, @local)
+    assert {:ok, _} = exchange(first)
+    assert_receive {:accept, {@local, _}, owner}
+
+    second = raw(ctx, port, @other)
+    assert {:ok, {:peer_closed, 4, "server full"}} = Quicx.wait_closed(second, 1_000)
+    assert {:ok, _} = exchange(first)
+
+    monitor = Process.monitor(owner)
+    :ok = Quicx.close(first)
+    assert_receive {:DOWN, ^monitor, :process, ^owner, _}, 1_000
+    assert {:ok, _} = exchange(raw(ctx, port, @other))
   end
 
   test "T09 a callback can count connections by the process that runs it", ctx do
@@ -185,18 +202,6 @@ defmodule Doqx.AcceptTest do
          do: Quicx.wait_closed(conn, :infinity)
 
     reconnect(ctx, endpoint, port)
-  end
-
-  # Handshakes that complete together can still fill the listener for a moment.
-  defp connect_within(ctx, port, deadline) do
-    with {:ok, client} <- Doqx.connect("localhost", options(ctx, port)),
-         {:ok, _} <- Doqx.resolve(client, "ready.test", :a) do
-      client
-    else
-      {:error, error} ->
-        assert System.monotonic_time(:millisecond) < deadline, inspect(error)
-        connect_within(ctx, port, deadline)
-    end
   end
 
   defp exchange(conn) do

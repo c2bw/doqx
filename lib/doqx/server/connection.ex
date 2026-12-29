@@ -6,12 +6,13 @@ defmodule Doqx.Server.Connection do
   alias Doqx.Server.{Admission, Callback, Transaction}
 
   @impl true
-  def handle_connection(conn, {config, admission}) do
+  def handle_connection(conn, {config, admission, connections}) do
     started = Telemetry.now()
 
     with {:ok, "doq"} <- Quicx.negotiated_protocol(conn),
          peer = peer(conn),
          :ok <- admit(config.accept, peer),
+         :ok <- claim(connections),
          :ok <- Quicx.setopts(conn, active_streams: :once, notify_close: true) do
       run(conn, %{
         config: config,
@@ -25,6 +26,10 @@ defmodule Doqx.Server.Connection do
       :reject ->
         _ = Quicx.close(conn, 5, "")
         :rejected
+
+      :full ->
+        _ = Quicx.close(conn, 4, "server full")
+        {:error, Error.new(:overloaded, :accept, :server_capacity, 4)}
 
       _ ->
         _ = Quicx.close(conn, 2, "")
@@ -57,6 +62,9 @@ defmodule Doqx.Server.Connection do
       Callback.log_failure(:acceptor, module, kind, reason, __STACKTRACE__)
       :reject
   end
+
+  defp claim(nil), do: :ok
+  defp claim(connections), do: Admission.claim(connections, self())
 
   defp run(conn, %{draining: true, workers: workers, late_stream: %Quicx.Stream{} = late} = state)
        when map_size(workers) == 0 do

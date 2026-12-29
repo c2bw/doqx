@@ -3,7 +3,7 @@ defmodule Doqx.Server.Admission do
   use GenServer
 
   def start_link(max), do: GenServer.start_link(__MODULE__, max)
-  def claim(server, worker), do: GenServer.call(server, {:claim, worker})
+  def claim(server, pid), do: GenServer.call(server, {:claim, pid})
 
   @impl true
   def init(max), do: {:ok, {max, MapSet.new()}}
