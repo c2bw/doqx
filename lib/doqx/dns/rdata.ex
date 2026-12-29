@@ -3,31 +3,40 @@ defmodule Doqx.DNS.Rdata do
   alias Doqx.DNS.Name
 
   @names [2, 5, 12, 39]
-  # Historic formats with potentially relocatable names, meta-types and reserved values.
-  @unsupported [
-    3,
-    4,
-    7,
-    8,
-    9,
-    14,
-    17,
-    18,
-    21,
-    23,
-    26,
-    30,
-    38,
-    249,
-    251,
-    252,
-    253,
-    254,
-    255,
-    65_535
-  ]
+  # Types that may arrive with compressed names (RFC 3597 §4), and KX, whose names must
+  # not be compressed (RFC 2230 §3) but would dangle if they were. Their RDATA is kept as
+  # a binary with every name expanded. Numbers are bytes copied as they are.
+  @layouts %{
+    # MD, MF, MB, MG, MR
+    3 => [:name],
+    4 => [:name],
+    7 => [:name],
+    8 => [:name],
+    9 => [:name],
+    # MINFO, RP
+    14 => [:name, :name],
+    17 => [:name, :name],
+    # AFSDB, RT, PX
+    18 => [2, :name],
+    21 => [2, :name],
+    26 => [2, :name, :name],
+    # NXT
+    30 => [:name, :rest],
+    # NAPTR, KX
+    35 => [4, :string, :string, :string, :name],
+    36 => [2, :name]
+  }
+  # NSAP-PTR and A6 hold names in formats not handled here. The others are meta-types
+  # and reserved values.
+  @unsupported [23, 38, 249, 251, 252, 253, 254, 255, 65_535]
   @signed [24, 250]
   @structured @names ++ [1, 6, 15, 16, 28, 33]
+
+  @doc "Whether the RDATA is a binary that can grow when its names are expanded."
+  def expands?(type), do: is_map_key(@layouts, type)
+
+  def decode(type, _class, packet, start, stop, known) when is_map_key(@layouts, type),
+    do: expand(@layouts[type], packet, start, stop, known, [])
 
   def decode(type, class, packet, start, stop, known) do
     data = binary_part(packet, start, stop - start)
@@ -100,7 +109,37 @@ defmodule Doqx.DNS.Rdata do
   end
 
   def encode(16, _, [_ | _] = data), do: write_txt(data, 65_535, [])
+
+  def encode(type, _, data) when is_map_key(@layouts, type) and is_binary(data) do
+    # Only RDATA without compression pointers expands to itself.
+    {expanded, _} = expand(@layouts[type], data, 0, byte_size(data), MapSet.new(), [])
+    if expanded == data, do: data, else: fail(:invalid_rdata)
+  end
+
+  def encode(type, _, _) when is_map_key(@layouts, type), do: fail(:invalid_rdata)
   def encode(type, _, data), do: opaque(type, data)
+
+  defp expand([], _packet, stop, stop, known, acc),
+    do: {IO.iodata_to_binary(Enum.reverse(acc)), known}
+
+  defp expand([:rest], packet, position, stop, known, acc),
+    do: expand([stop - position], packet, position, stop, known, acc)
+
+  defp expand([:string | rest], packet, position, stop, known, acc) when position < stop,
+    do: expand([1 + :binary.at(packet, position) | rest], packet, position, stop, known, acc)
+
+  defp expand([:name | rest], packet, position, stop, known, acc) do
+    {name, next, known} = Name.decode(packet, position, stop, known)
+    expand(rest, packet, next, stop, known, [Name.encode(name) | acc])
+  end
+
+  defp expand([size | rest], packet, position, stop, known, acc)
+       when is_integer(size) and position + size <= stop do
+    bytes = binary_part(packet, position, size)
+    expand(rest, packet, position + size, stop, known, [bytes | acc])
+  end
+
+  defp expand(_, _, _, _, _, _), do: fail(:invalid_rdata)
 
   defp read_name(packet, start, stop, known, compression?) do
     basis = if compression?, do: known, else: MapSet.new()

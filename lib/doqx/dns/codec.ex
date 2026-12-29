@@ -4,6 +4,7 @@ defmodule Doqx.DNS.Codec do
   alias Doqx.{Message, Question, Record}
   alias Doqx.DNS.{Codes, Name, Rdata}
 
+  @max_size 65_535
   @max_entries 1024
   @max_options 256
 
@@ -13,10 +14,13 @@ defmodule Doqx.DNS.Codec do
         qd::16, an::16, ns::16, ar::16, _::binary>> ->
         ensure(qd + an + ns + ar <= @max_entries, :section_limit)
 
-        {questions, state} = read_entries(qd, {packet, 12, MapSet.new(), nil}, &question/1, [])
+        # Expanded RDATA must still fit in a message.
+        room = @max_size - byte_size(packet)
+        state = {packet, 12, MapSet.new(), nil, room}
+        {questions, state} = read_entries(qd, state, &question/1, [])
         {answers, state} = read_entries(an, state, &record(&1, false), [])
         {authority, state} = read_entries(ns, state, &record(&1, false), [])
-        {additional, {_, pos, _, opt}} = read_entries(ar, state, &record(&1, true), [])
+        {additional, {_, pos, _, opt, _}} = read_entries(ar, state, &record(&1, true), [])
         ensure(pos == byte_size(packet), :trailing_dns_bytes)
         {edns, extended_rcode} = opt || {nil, 0}
 
@@ -86,20 +90,20 @@ defmodule Doqx.DNS.Codec do
     read_entries(n - 1, state, read, if(value == :opt, do: acc, else: [value | acc]))
   end
 
-  defp question({packet, pos, known, opt}) do
+  defp question({packet, pos, known, opt, room}) do
     {name, pos, known} = Name.decode(packet, pos, byte_size(packet), known)
 
     case tail(packet, pos) do
       <<type::16, class::16, _::binary>> when type != 0 and class != 0 ->
         {%Question{name: name, type: Codes.decode_type(type), class: Codes.decode_class(class)},
-         {packet, pos + 4, known, opt}}
+         {packet, pos + 4, known, opt, room}}
 
       _ ->
         fail(:invalid_question)
     end
   end
 
-  defp record({packet, start, known, opt}, additional?) do
+  defp record({packet, start, known, opt, room}, additional?) do
     {name, pos, known} = Name.decode(packet, start, byte_size(packet), known)
 
     case tail(packet, pos) do
@@ -110,10 +114,12 @@ defmodule Doqx.DNS.Codec do
         if type == 41 do
           ensure(additional? and opt == nil and :binary.at(packet, start) == 0, :invalid_opt)
           opt = decode_opt(class, ttl, binary_part(packet, start_data, size))
-          {:opt, {packet, end_data, known, opt}}
+          {:opt, {packet, end_data, known, opt, room}}
         else
           ensure(type != 0 and class != 0, :invalid_record)
           {data, known} = Rdata.decode(type, class, packet, start_data, end_data, known)
+          room = if Rdata.expands?(type), do: room - byte_size(data) + size, else: room
+          ensure(room >= 0, :message_size)
 
           {%Record{
              name: name,
@@ -121,7 +127,7 @@ defmodule Doqx.DNS.Codec do
              class: Codes.decode_class(class),
              ttl: ttl,
              data: data
-           }, {packet, end_data, known, opt}}
+           }, {packet, end_data, known, opt, room}}
         end
 
       _ ->
