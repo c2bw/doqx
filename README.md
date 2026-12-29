@@ -24,7 +24,7 @@ message.answers
 ```elixir
 def deps do
   [
-    {:doqx, "~> 0.1.2"}
+    {:doqx, "~> 0.1.3"}
   ]
 end
 ```

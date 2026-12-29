@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-12-30
 
 * Added the listener option `:accept`, a `Doqx.Acceptor` callback that turns peers away by address before any query is read. Rejected peers do not count towards `:max_connections`. Their connections have the telemetry outcome `:rejected`.
 * Added `Doqx.Listener.stats/1`, with the handshake and connection counts of a listener.
