@@ -7,6 +7,7 @@ defmodule Doqx.Telemetry do
     outcome =
       case result do
         {:ok, _} -> :ok
+        :rejected -> :rejected
         {:error, %Doqx.Error{kind: kind}} -> kind
         _ -> :error
       end

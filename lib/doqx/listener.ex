@@ -4,6 +4,9 @@ defmodule Doqx.Listener do
   `:handler` (a `{module, state}` pair). Defaults to loopback UDP port 853.
   Use port 0 for an ephemeral bind and discover it with `sockname/1`. Call
   `reload_certs/1` after renewing the certificate.
+
+  Every host that can reach the port can connect, unless you set `:accept` to a
+  `{module, state}` pair that turns peers away. See `Doqx.Acceptor`.
   """
   use GenServer
   alias Doqx.{Options, Transport}

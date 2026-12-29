@@ -4,6 +4,7 @@ defmodule Doqx.Server.Transaction do
   require Logger
 
   alias Doqx.{DNS, Error, Message, Telemetry, Transport, Wire}
+  alias Doqx.Server.Callback
 
   def run(owner, config, peer) do
     Process.flag(:trap_exit, true)
@@ -121,12 +122,12 @@ defmodule Doqx.Server.Transaction do
                   {:ok, Message.reply(request, rcode: rcode)}
 
                 _ ->
-                  Logger.error("Doqx handler #{inspect(module)} returned an invalid value")
+                  Callback.log_invalid(:handler, module)
                   {:error, Error.new(:internal, :handler, :invalid_return)}
               end
             catch
               kind, reason ->
-                log_failure(module, kind, reason, __STACKTRACE__)
+                Callback.log_failure(:handler, module, kind, reason, __STACKTRACE__)
                 {:error, Error.new(:internal, :handler, :callback_failure)}
             end
 
@@ -177,28 +178,6 @@ defmodule Doqx.Server.Transaction do
     after
       Transport.remaining(deadline) -> {:error, Error.new(:timeout, :handler, :deadline)}
     end
-  end
-
-  # Exception messages, exit reasons and arguments can contain query data, so log
-  # only what failed and where.
-  defp log_failure(module, kind, reason, stacktrace) do
-    failure =
-      case kind do
-        :error -> "raised #{inspect(Exception.normalize(:error, reason, stacktrace).__struct__)}"
-        :exit -> "exited"
-        :throw -> "threw a value"
-      end
-
-    stacktrace =
-      Enum.map(stacktrace, fn
-        {m, f, args, location} when is_list(args) -> {m, f, length(args), location}
-        entry -> entry
-      end)
-
-    Logger.error([
-      "Doqx handler #{inspect(module)} #{failure}\n",
-      Exception.format_stacktrace(stacktrace)
-    ])
   end
 
   defp may_stop(pid) do

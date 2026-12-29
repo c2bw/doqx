@@ -3,20 +3,16 @@ defmodule Doqx.Server.Connection do
   @behaviour Quicx.Listener
 
   alias Doqx.{Error, Telemetry, Transport}
-  alias Doqx.Server.{Admission, Transaction}
+  alias Doqx.Server.{Admission, Callback, Transaction}
 
   @impl true
   def handle_connection(conn, {config, admission}) do
     started = Telemetry.now()
 
     with {:ok, "doq"} <- Quicx.negotiated_protocol(conn),
+         peer = peer(conn),
+         :ok <- admit(config.accept, peer),
          :ok <- Quicx.setopts(conn, active_streams: :once, notify_close: true) do
-      peer =
-        case Quicx.peername(conn) do
-          {:ok, address} -> address
-          _ -> nil
-        end
-
       run(conn, %{
         config: config,
         admission: admission,
@@ -26,11 +22,40 @@ defmodule Doqx.Server.Connection do
         late_stream: nil
       })
     else
+      :reject ->
+        _ = Quicx.close(conn, 5, "")
+        :rejected
+
       _ ->
         _ = Quicx.close(conn, 2, "")
         {:error, Error.new(:alpn, :connect, :negotiation)}
     end
     |> then(&Telemetry.stop(:connection, started, &1, %{role: :server}))
+  end
+
+  defp peer(conn) do
+    case Quicx.peername(conn) do
+      {:ok, address} -> address
+      _ -> nil
+    end
+  end
+
+  # Runs in this process, as Doqx.Acceptor promises. Anything but :ok rejects.
+  defp admit(nil, _peer), do: :ok
+
+  defp admit({module, state}, peer) do
+    case module.accept(peer, state) do
+      result when result in [:ok, :reject] ->
+        result
+
+      _ ->
+        Callback.log_invalid(:acceptor, module)
+        :reject
+    end
+  catch
+    kind, reason ->
+      Callback.log_failure(:acceptor, module, kind, reason, __STACKTRACE__)
+      :reject
   end
 
   defp run(conn, %{draining: true, workers: workers, late_stream: %Quicx.Stream{} = late} = state)

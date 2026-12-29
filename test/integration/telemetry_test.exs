@@ -13,6 +13,13 @@ defmodule Doqx.TelemetryTest do
     end
   end
 
+  defmodule Nobody do
+    @behaviour Doqx.Acceptor
+
+    @impl true
+    def accept(_peer, _state), do: :reject
+  end
+
   def forward([:doqx, scope, :stop], measurements, metadata, test),
     do: send(test, {scope, metadata, measurements})
 
@@ -52,5 +59,26 @@ defmodule Doqx.TelemetryTest do
       assert duration > 1_000
       assert duration < System.monotonic_time() - started
     end
+  end
+
+  test "a rejected connection has its own outcome" do
+    ctx = Doqx.TestCertificates.create()
+    name = [:doqx, :connection, :stop]
+    :ok = :telemetry.attach(__MODULE__, name, &__MODULE__.forward/4, self())
+    on_exit(fn -> :telemetry.detach(__MODULE__) end)
+
+    listener =
+      start_supervised!(
+        {Doqx.Listener,
+         port: 0,
+         certfile: ctx.cert,
+         keyfile: ctx.key,
+         handler: {Handler, nil},
+         accept: {Nobody, nil}}
+      )
+
+    {:ok, {_, port}} = Doqx.Listener.sockname(listener)
+    Doqx.connect("localhost", bootstrap_ip: {127, 0, 0, 1}, port: port, ca_file: ctx.ca)
+    assert_receive {:connection, %{role: :server, outcome: :rejected}, %{count: 1}}, 1_000
   end
 end

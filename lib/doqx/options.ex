@@ -27,6 +27,7 @@ defmodule Doqx.Options do
                 certfile: nil,
                 keyfile: nil,
                 handler: nil,
+                accept: nil,
                 max_connections: 128,
                 max_pending_handshakes: 128,
                 max_global: 512,
@@ -73,7 +74,8 @@ defmodule Doqx.Options do
       ip: ip?(config.ip),
       certfile: path?(config.certfile),
       keyfile: path?(config.keyfile),
-      handler: handler?(config.handler),
+      handler: callback?(config.handler, :handle_query, 3),
+      accept: optional?(config.accept, &callback?(&1, :accept, 2)),
       max_connections: config.max_connections in 1..100_000,
       max_pending_handshakes: config.max_pending_handshakes in 1..65_535,
       max_global: config.max_global in 1..100_000,
@@ -167,8 +169,8 @@ defmodule Doqx.Options do
   defp path?(path),
     do: is_binary(path) and byte_size(path) in 1..4096 and :binary.match(path, <<0>>) == :nomatch
 
-  defp handler?({module, _}) when is_atom(module),
-    do: Code.ensure_loaded?(module) and function_exported?(module, :handle_query, 3)
+  defp callback?({module, _}, function, arity) when is_atom(module),
+    do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
 
-  defp handler?(_), do: false
+  defp callback?(_, _, _), do: false
 end
