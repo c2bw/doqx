@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* Added the listener option `:accept`, a `Doqx.Acceptor` callback that turns peers away by address before any query is read. Rejected peers do not count towards `:max_connections`. Their connections have the telemetry outcome `:rejected`.
+* Added `Doqx.Listener.stats/1`, with the handshake and connection counts of a listener.
+* `Doqx.DNS.Codec` is now public, for servers and clients that also use other DNS transports. It has `decode/1`, `encode/2` and `check_query/1`, and allows the EDNS TCP keepalive option, which remains an error over DoQ.
+* Added support for the older record types whose names may be compressed: MD, MF, MB, MG, MR, MINFO, RP, AFSDB, RT, PX and NXT. Their data is wire-format RDATA with every name written out. Before, one such record made a query fail or a reply SERVFAIL.
+* Fixed KX and NAPTR records with a compressed name. The compression pointer was kept in `data`, where it has no meaning. Their data is now checked, so malformed KX and NAPTR records are errors in both directions.
+
 ## 0.1.2 — 2026-12-28
 
 * **Changed:** telemetry `:duration` is now in native time units, as is usual for `:telemetry`, instead of whole milliseconds. Convert it with `System.convert_time_unit/3`, or use `unit: {:native, :millisecond}` in `Telemetry.Metrics`.

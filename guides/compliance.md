@@ -27,10 +27,13 @@ The DNS codec implements a bounded subset. dns_erlang 6.1.0
 records. Its generic RDATA fallback and normalization would require a
 separate per-type policy for safely relocating names and deciding when malformed
 known types could be retained. DoQx keeps that policy inside its codec. For
-example, CH A, older compression-permitting record formats that lack a typed
-representation here, and all legacy SIG and TSIG records are rejected.
+example, CH A, NSAP-PTR, A6 and all legacy SIG and TSIG records are rejected.
 [RFC 3597](https://www.rfc-editor.org/rfc/rfc3597.html) prohibits compression in
-new types, permitting opaque data for those types. Limits and trailing-dot
+new types, permitting opaque data for those types. Its §4 asks receivers to decompress
+the names in RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV, and those of all types from RFC
+1035, which include MD, MF, MB, MG, MR and MINFO. DoQx does so for all of them but SIG,
+and also for KX, although RFC 2230 §3 forbids compressing it. None of these
+names are compressed when sent. Limits and trailing-dot
 normalization are documented in the architecture and operations guides.
 
 ## Transport behavior
@@ -82,8 +85,8 @@ normalization are documented in the architecture and operations guides.
 | 9250 §5.2 | Fallback and remembering unsupported resolver IPs | MAY / SHOULD | Client | — | Deferred | The API returns failure to the application |
 | 9250 §5.3, RFC 9000 §8.1 | Address validation and amplification controls | QUIC | Quicx | T01 | Delegated | Packet-level anti-amplification behavior is outside local verification |
 | 9250 §5.4, §7.5; 7830 §4; 8467 §4 | Inject EDNS padding or pad QUIC packets | MUST / policy | DNS.Padding, Options, Quicx | D03, I01 | Verified on loopback | EDNS-free responses are covered by packet padding. Timing and packet count remain observable |
-| 9250 §5.5.2 | EDNS TCP Keepalive forbidden | MUST | DNS.Codec, DNS.Recovery | D03, T05 | Verified | Fatal on either receive path when structurally observable |
-| 1035 §4.1; 6891 §6; 9619 §4; 3597 §4 | Syntax, single OPT, name/record encoding, FORMERR and opaque data | MUST / profile | DNS | D01–D04, P01 | Verified for tested subset | Explicit legacy exclusions and no DNSSEC validation. Undecodable responses fail one query without closing the connection |
-| 9250 §4.3, §4.4 | Excessive load and administrative shutdown | Local policy | Client, Listener | T06, T07 | Verified for tested scopes | Saturation can close an affected connection to avoid server STOP_SENDING |
+| 9250 §5.5.2 | EDNS TCP Keepalive forbidden | MUST | DNS, DNS.Padding, DNS.Recovery | D03, D06, T05 | Verified | Fatal on either receive path when structurally observable |
+| 1035 §4.1; 6891 §6; 9619 §4; 3597 §4 | Syntax, single OPT, name/record encoding, FORMERR and opaque data | MUST / profile | DNS | D01–D06, P01, P02 | Verified for tested subset | Explicit legacy exclusions and no DNSSEC validation. Undecodable responses fail one query without closing the connection |
+| 9250 §4.3, §4.4 | Excessive load and administrative shutdown | Local policy | Client, Listener, Acceptor | T06, T07, T09 | Verified for tested scopes | Peers rejected by `:accept` get code 5. Saturation can close an affected connection to avoid server STOP_SENDING |
 | 9250 §4.2, Appendix A | Multi-response operations | Excluded | DNS | D04 | Refused by profile | AXFR and IXFR are valid operations outside this profile |
 | 9250 §4.1–4.2 | Independent client and server interoperability | Delivery gate | Both roles | I01 | Verified | dnsproxy evidence in the interoperability guide |

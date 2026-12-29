@@ -6,7 +6,9 @@ defmodule Doqx.Record do
   uses `{preference, exchange}`, SRV uses `{priority, weight, port, target}`,
   TXT uses a list of binaries, and SOA uses
   `{mname, rname, serial, refresh, retry, expire, minimum}`. Other supported
-  types use wire-format RDATA. TTL is in seconds.
+  types use wire-format RDATA, in which names are never compressed: decoding writes
+  them out in full, and encoding refuses compression pointers in the types that
+  RFC 3597 §4 lists. TTL is in seconds.
   """
   @enforce_keys [:name, :type, :data]
   defstruct [:name, :type, :data, class: :in, ttl: 0]

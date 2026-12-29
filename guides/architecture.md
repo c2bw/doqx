@@ -61,6 +61,13 @@ The underlying listener closes remaining connections at the deadline. Workers
 monitor the connection callback and terminate handler work when the callback
 exits. Finished responses are delivered using Quicx's drain operation.
 
+With an acceptor, the connection callback first calls it in its own process, and then
+claims a place from a second admission process, which holds the limit of
+`max_connections` and monitors the callbacks it admits. Quicx has to count a
+connection before anything can reject it, so its own limit is raised by
+`max_pending_handshakes`. That keeps peers that are being turned away from filling
+the places of accepted ones, and keeps the number of processes bounded.
+
 ## Error scope
 
 Protocol violations are connection-scoped and use code 2. DNS response codes
@@ -78,6 +85,8 @@ The framer retains one split prefix byte and bounded body fragments. It
 rejects surplus bytes before DNS decoding and assembles the DNS body once.
 The DNS codec caps section entries, validates offsets against previously
 decoded label boundaries, and requires complete section and RDATA consumption
-for its typed records. It emits uncompressed names. This permits predictable
+for its typed records. It emits uncompressed names. For record types that are
+kept as raw data but can contain compressed names, it writes the names out in full, and
+rejects a message that would no longer fit in 65,535 bytes. This permits predictable
 sizing and prevents moving compression pointers from supported typed records
 into newly serialized messages.

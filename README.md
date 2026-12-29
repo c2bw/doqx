@@ -100,11 +100,28 @@ resolution or caching. A handler that crashes or runs too long produces
 SERVFAIL, and crashes are logged. After renewing the certificate files, call
 `Doqx.Listener.reload_certs/1` to use them without a restart.
 
+Every host that can reach the port can connect and take up a connection. To serve only
+some of them, or to limit connections per address, set `:accept` to a
+`Doqx.Acceptor`:
+
+```elixir
+defmodule MyApp.LocalOnly do
+  @behaviour Doqx.Acceptor
+
+  @impl true
+  def accept({{10, _, _, _}, _port}, _state), do: :ok
+  def accept(_peer, _state), do: :reject
+end
+
+{Doqx.Listener, accept: {MyApp.LocalOnly, nil}, ...}
+```
+
 ## Supported DNS
 
 * Standard queries with one question and one response.
 * Typed A, AAAA, NS, CNAME, SOA, PTR, MX, TXT, SRV and DNAME records. Other
-  types use numbers and raw data, subject to RFC 3597 compression rules.
+  types use numbers and raw data. Names inside the data of older types such as RP and
+  AFSDB are written out in full, so the data can be copied to another message.
 * EDNS(0).
 
 Zone transfers, other operations, signed messages (TSIG and SIG), session
@@ -112,6 +129,9 @@ resumption and 0-RTT are not supported. Decoded names end with a dot. Inside a
 label, `\.` is a dot, `\\` a backslash and `\DDD` any other byte that is not
 printable ASCII. Convert internationalized names to their ASCII form first.
 DNSSEC records are passed through but not validated.
+
+To handle DNS messages from other transports, such as UDP or TCP, use
+`Doqx.DNS.Codec`.
 
 ## Example
 

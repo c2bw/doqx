@@ -34,9 +34,13 @@ defmodule Doqx.Acceptor do
 
   ## Limits
 
-  A connection counts towards `:max_connections` while the callback runs, and nothing
-  interrupts a slow one, so return quickly. A rejected peer still costs a handshake. Use
-  a firewall as well where you can.
+  Only accepted connections count towards `:max_connections`. While the callback runs, a
+  connection uses separate room for `:max_pending_handshakes` connections. Nothing
+  interrupts a slow callback, so return quickly. A rejected peer still costs a
+  handshake. Use a firewall as well where you can.
+
+  The address is checked once. QUIC lets a client move an open connection to another
+  address, for example when it changes networks, and the callback does not run again.
   """
 
   @doc """

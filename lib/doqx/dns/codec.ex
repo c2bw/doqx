@@ -26,8 +26,8 @@ defmodule Doqx.DNS.Codec do
   Public API. While Doqx is at 0.x, an incompatible change to these three functions
   comes only with a new minor version, such as 0.2, and is listed in the changelog.
   Error reasons are meant for diagnostics, and new ones may appear in any version. The
-  reasons documented for `check_query/1` are stable. All other modules under `Doqx.DNS`
-  are private.
+  reasons documented for `check_query/1` are stable. Modules that are not in this
+  documentation are private.
   """
 
   alias Doqx.{Message, Question, Record}

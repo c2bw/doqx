@@ -20,7 +20,8 @@ configured with another IP tuple.
 | `:idle_timeout` | 30,000 | QUIC idle timeout, negotiated with the peer |
 | `:keep_alive_interval` | `nil` | Client only. Sends keep-alives this often, from 100. Must be shorter than the idle timeout of both peers to have effect |
 | `:max_in_flight` | 32 | Concurrent transactions per connection |
-| `:max_connections` | 128 | Listener connection handlers |
+| `:max_connections` | 128 | Open connections of a listener. With `:accept`, only accepted ones count |
+| `:accept` | `nil` | Listener only. A `{module, state}` pair that turns peers away. See below |
 | `:max_pending_handshakes` | 128 | Native listener handshake backlog |
 | `:handshake_timeout` | 5,000 | Server handshake |
 | `:max_global` | 512 | Listener admission across all connections |
@@ -55,6 +56,30 @@ so it adds bandwidth overhead even for peers that use EDNS. A peer can still
 observe timing and packet count. The client pads outbound queries at the DNS
 layer with EDNS.
 
+## Choosing which peers to serve
+
+Without `:accept`, any host that reaches the UDP port can complete a handshake and hold
+one of the `:max_connections` places, even if the handler refuses all of its
+queries. Enough of them lock out real clients. Restrict the port in a firewall, and
+set `:accept` to a `Doqx.Acceptor` to turn other peers away in the listener or to
+limit connections per address.
+
+A rejected peer never takes one of the `:max_connections` places. While the callback
+runs and the connection closes, it uses separate room for `:max_pending_handshakes`
+connections. A listener with `:accept` can therefore have up to
+`max_connections + max_pending_handshakes` connection processes for a moment. If that
+room is full too, new connections are closed whoever they are from, so a callback must
+return quickly. Clients turned away for lack of room get code 4, and rejected ones
+code 5.
+
+Rejection happens after the handshake, whose cost it does not save. A flood of
+handshakes can still fill `:max_pending_handshakes`. Watch `:refused` and `:retried` in
+`Doqx.Listener.stats/1`, which also counts failed handshakes and open connections:
+
+```elixir
+{:ok, %{connections: _, failed: _, refused: _}} = Doqx.Listener.stats(MyApp.DoqListener)
+```
+
 ## Certificate renewal
 
 `Doqx.Listener.reload_certs/1` reads the configured `:certfile` and `:keyfile`
@@ -76,16 +101,17 @@ DoQx emits `[:doqx, :connection, :stop]`, `[:doqx, :query, :stop]` and
 `[:doqx, :handler, :stop]`. Measurements are `:duration` in native time units,
 `:count`, and DNS `:bytes` for transactions. With `Telemetry.Metrics`, use
 `unit: {:native, :millisecond}`. Metadata
-contains `:role` and `:outcome` (an error kind or `:ok`). Connection stop
+contains `:role` and `:outcome` (an error kind or `:ok`, or `:rejected` for connections
+that `:accept` turned away). Connection stop
 measures the client handshake attempt or the server connection lifetime.
 Query stop describes admitted work. Handler stop covers callback execution
 before response encoding. Telemetry handlers execute synchronously and
 should finish promptly.
 
 DoQx metrics omit query names, payloads, certificates, peer addresses and
-raw callback terms. The application handler can see the peer address.
-Handler crashes are logged with the exception type and stack trace, leaving out
-the message, exit reason and arguments because they can contain query data.
+raw callback terms. The application handler and acceptor can see the peer address.
+Crashes in either are logged with the exception type and stack trace, leaving out
+the message, exit reason and arguments because they can contain query data or addresses.
 Protect private keys and remove temporary certificates and diagnostic packet
 captures when finished.
 

@@ -62,8 +62,8 @@ defmodule Doqx.Listener do
   Handshakes since the listener started: `:completed`, `:failed`, `:timed_out`,
   `:refused` (no room for more pending handshakes) and `:retried` (asked to validate
   their address). `:pending` is the number of handshakes in progress or waiting to be
-  accepted now, and `:connections` the number of open connections, which
-  `:max_connections` limits.
+  accepted now, and `:connections` the number of open connections. With `:accept`,
+  that includes any that are just being turned away.
   """
   @type stats :: %{
           completed: non_neg_integer(),
