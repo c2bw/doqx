@@ -139,6 +139,28 @@ defmodule Doqx.ListenerTest do
     assert {:error, %Error{kind: :closed}} = Doqx.Listener.reload_certs(listener)
   end
 
+  test "T08 stats count handshakes and open connections", ctx do
+    {listener, port} = listener(ctx, :failures)
+
+    assert {:ok, %{completed: 0, failed: 0, connections: 0}} = Doqx.Listener.stats(listener)
+    client = connect(ctx, port)
+    assert {:ok, _} = Doqx.resolve(client, "example.test", :a)
+
+    # This client does not trust the certificate.
+    assert {:error, %Error{kind: :tls}} =
+             Doqx.connect("localhost", bootstrap_ip: {127, 0, 0, 1}, port: port)
+
+    stats = wait_for_stats(listener, &(&1.failed == 1))
+    assert %{completed: 1, timed_out: 0, refused: 0, retried: 0, connections: 1} = stats
+    assert is_integer(stats.pending)
+
+    assert :ok = Doqx.close(client)
+    wait_for_stats(listener, &(&1.connections == 0))
+
+    :ok = GenServer.stop(listener)
+    assert {:error, %Error{kind: :closed, stage: :stats}} = Doqx.Listener.stats(listener)
+  end
+
   test "T07 unexpected messages leave the listener running", ctx do
     {listener, port} = listener(ctx, :failures)
     client = connect(ctx, port)
@@ -406,6 +428,18 @@ defmodule Doqx.ListenerTest do
       assert System.monotonic_time(:millisecond) < deadline
       Process.sleep(1)
       wait_for_admission(admission, deadline)
+    end
+  end
+
+  defp wait_for_stats(listener, fun, deadline \\ System.monotonic_time(:millisecond) + 2_000) do
+    assert {:ok, stats} = Doqx.Listener.stats(listener)
+
+    if fun.(stats) do
+      stats
+    else
+      assert System.monotonic_time(:millisecond) < deadline, inspect(stats)
+      Process.sleep(5)
+      wait_for_stats(listener, fun, deadline)
     end
   end
 

@@ -55,6 +55,34 @@ defmodule Doqx.Listener do
     :exit, _ -> {:error, Transport.error(:reload, :closed)}
   end
 
+  @typedoc """
+  Handshakes since the listener started: `:completed`, `:failed`, `:timed_out`,
+  `:refused` (no room for more pending handshakes) and `:retried` (asked to validate
+  their address). `:pending` is the number of handshakes in progress or waiting to be
+  accepted now, and `:connections` the number of open connections, which
+  `:max_connections` limits.
+  """
+  @type stats :: %{
+          completed: non_neg_integer(),
+          failed: non_neg_integer(),
+          timed_out: non_neg_integer(),
+          refused: non_neg_integer(),
+          retried: non_neg_integer(),
+          pending: non_neg_integer(),
+          connections: non_neg_integer()
+        }
+
+  @doc "Returns the handshake and connection counts of the listener."
+  @spec stats(GenServer.server()) :: {:ok, stats()} | {:error, Doqx.Error.t()}
+  def stats(listener) do
+    {quicx, _files} = GenServer.call(listener, :certs)
+
+    with {:error, reason} <- Quicx.Listener.stats(quicx),
+         do: {:error, Transport.error(:stats, reason)}
+  catch
+    :exit, _ -> {:error, Transport.error(:stats, :closed)}
+  end
+
   @impl true
   def init(config) do
     Process.flag(:trap_exit, true)

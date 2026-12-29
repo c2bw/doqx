@@ -13,7 +13,7 @@ defmodule Doqx.DNS do
   def encode_query(_, _), do: {:error, :invalid_query}
 
   def decode(<<0::16, _::binary>> = packet) do
-    case Codec.decode(packet) do
+    case decode_packet(packet) do
       {:ok, _} = success ->
         success
 
@@ -33,7 +33,7 @@ defmodule Doqx.DNS do
   def decode(_), do: {:error, :invalid_header}
 
   def decode_request(<<0::16, _::binary>> = packet) do
-    case Codec.decode(packet) do
+    case decode_packet(packet) do
       {:ok, _} = success ->
         success
 
@@ -54,37 +54,21 @@ defmodule Doqx.DNS do
 
   def decode_request(packet), do: decode(packet)
 
+  # RFC 9250 §5.5.2. The other transports may use the option.
+  defp decode_packet(packet) do
+    case Codec.decode(packet) do
+      {:ok, %{edns: %{options: options}} = message} ->
+        if List.keymember?(options, 11, 0), do: {:error, :edns_keepalive}, else: {:ok, message}
+
+      result ->
+        result
+    end
+  end
+
   def query_profile(%Message{qr: true}), do: {:error, :unexpected_response}
   def query_profile(%Message{id: id}) when id != 0, do: {:error, :nonzero_id}
 
-  def query_profile(%Message{opcode: opcode}) when opcode not in [:query, 0],
-    do: {:error, :unsupported_opcode}
-
-  def query_profile(%Message{questions: [%Question{type: type}]})
-      when type in [:ixfr, :axfr, 251, 252],
-      do: {:error, :transfer}
-
-  def query_profile(%Message{edns: %{version: version}}) when version != 0,
-    do: {:error, :edns_version}
-
-  def query_profile(%Message{
-        qr: false,
-        tc: false,
-        aa: false,
-        ra: false,
-        rcode: rcode,
-        questions: [%Question{class: class, type: type}],
-        answers: [],
-        authority: []
-      })
-      when rcode in [:noerror, 0] do
-    if Codes.class(class) in 1..65_534 and Codes.class(class) != 254 and
-         Codes.type(type) in 1..65_534 and Codes.type(type) not in [41, 249, 250, 253, 254],
-       do: :ok,
-       else: {:error, :invalid_question}
-  end
-
-  def query_profile(_), do: {:error, :invalid_query}
+  def query_profile(message), do: Codec.check_query(message)
 
   def response_profile(%Message{qr: true, id: 0, opcode: opcode} = response, request) do
     with true <- Codes.opcode(opcode) == Codes.opcode(request.opcode),

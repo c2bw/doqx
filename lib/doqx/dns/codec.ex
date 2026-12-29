@@ -1,5 +1,34 @@
 defmodule Doqx.DNS.Codec do
-  @moduledoc false
+  @moduledoc ~S"""
+  The DNS wire format, for servers and clients that also speak DNS over UDP, TCP,
+  TLS or HTTPS. Over QUIC, `Doqx` and `Doqx.Listener` do all of this themselves.
+
+      iex> query = %Doqx.Message{id: 7, questions: [%Doqx.Question{name: "a.test.", type: :a}]}
+      iex> {:ok, bytes} = Doqx.DNS.Codec.encode(query, 512)
+      iex> Doqx.DNS.Codec.decode(bytes) == {:ok, query}
+      true
+      iex> Doqx.DNS.Codec.check_query(query)
+      :ok
+
+  These functions work on one DNS message, without the length prefix that TCP, TLS
+  and QUIC put in front of it. They never raise on malformed input or on invalid
+  field values. Rules of a single transport are left to the caller:
+
+  * Message IDs are kept. Copy the ID of a query to its response.
+  * The EDNS TCP keepalive option (11, RFC 7828) is an ordinary option. Ignore it over
+    UDP and never pass it on to another peer. DoQ forbids it, so `Doqx.query/3`
+    refuses to send it.
+  * No padding is added, and a message that exceeds the limit is an error. Setting
+    TC for UDP clients is up to you.
+
+  ## Stability
+
+  Public API. While Doqx is at 0.x, an incompatible change to these three functions
+  comes only with a new minor version, such as 0.2, and is listed in the changelog.
+  Error reasons are meant for diagnostics, and new ones may appear in any version. The
+  reasons documented for `check_query/1` are stable. All other modules under `Doqx.DNS`
+  are private.
+  """
 
   alias Doqx.{Message, Question, Record}
   alias Doqx.DNS.{Codes, Name, Rdata}
@@ -8,6 +37,15 @@ defmodule Doqx.DNS.Codec do
   @max_entries 1024
   @max_options 256
 
+  @doc """
+  Decodes one message.
+
+  Names are expanded, and the whole input must be used. The number of records and EDNS
+  options and the size of expanded names are bounded. Signed messages (TSIG and
+  SIG) give `{:error, :signed_message}`, and a few record types that cannot be
+  represented `{:error, :unsupported_rdata}`.
+  """
+  @spec decode(binary()) :: {:ok, Message.t()} | {:error, atom()}
   def decode(packet) when is_binary(packet) and byte_size(packet) in 12..65_535 do
     case packet do
       <<id::16, qr::1, opcode::4, aa::1, tc::1, rd::1, ra::1, _z::1, ad::1, cd::1, rcode::4,
@@ -52,11 +90,17 @@ defmodule Doqx.DNS.Codec do
 
   def decode(_), do: {:error, :message_size}
 
-  def encode(%Message{} = message, limit \\ 65_535) do
+  @doc """
+  Encodes a message in at most `limit` bytes, without compressing names.
+
+  A message that does not fit gives `{:error, :message_size}`.
+  """
+  @spec encode(Message.t(), non_neg_integer()) :: {:ok, binary()} | {:error, atom()}
+  def encode(%Message{} = message, limit \\ @max_size) when is_integer(limit) do
     %{questions: questions, answers: answers, authority: authority, additional: additional} =
       message
 
-    remaining = limit - 12
+    remaining = min(limit, @max_size) - 12
     {qd, q, remaining} = write_entries(questions, &encode_question/1, remaining, @max_entries)
     {an, a, remaining} = write_entries(answers, &encode_record/1, remaining, @max_entries - qd)
 
@@ -82,6 +126,58 @@ defmodule Doqx.DNS.Codec do
   catch
     {:dns, reason} -> {:error, reason}
   end
+
+  @doc """
+  Checks that a message is a standard query with exactly one question, which is what
+  Doqx sends and passes to handlers.
+
+  * `:unexpected_response` — it is a response. Do not answer it
+  * `:unsupported_opcode` — answer with NOTIMP
+  * `:transfer` — a zone transfer, AXFR or IXFR. Answer with REFUSED
+  * `:edns_version` — answer with BADVERS
+  * `:invalid_question` — a type or class that cannot be asked for. Answer with FORMERR
+  * `:invalid_query` — anything else, such as no question or several, or flags and
+    records that belong in responses. Answer with FORMERR
+  """
+  @spec check_query(Message.t()) ::
+          :ok
+          | {:error,
+             :unexpected_response
+             | :unsupported_opcode
+             | :transfer
+             | :edns_version
+             | :invalid_question
+             | :invalid_query}
+  def check_query(%Message{qr: true}), do: {:error, :unexpected_response}
+
+  def check_query(%Message{opcode: opcode}) when opcode not in [:query, 0],
+    do: {:error, :unsupported_opcode}
+
+  def check_query(%Message{questions: [%Question{type: type}]})
+      when type in [:ixfr, :axfr, 251, 252],
+      do: {:error, :transfer}
+
+  def check_query(%Message{edns: %{version: version}}) when version != 0,
+    do: {:error, :edns_version}
+
+  def check_query(%Message{
+        qr: false,
+        tc: false,
+        aa: false,
+        ra: false,
+        rcode: rcode,
+        questions: [%Question{class: class, type: type}],
+        answers: [],
+        authority: []
+      })
+      when rcode in [:noerror, 0] do
+    if Codes.class(class) in 1..65_534 and Codes.class(class) != 254 and
+         Codes.type(type) in 1..65_534 and Codes.type(type) not in [41, 249, 250, 253, 254],
+       do: :ok,
+       else: {:error, :invalid_question}
+  end
+
+  def check_query(_), do: {:error, :invalid_query}
 
   defp read_entries(0, state, _read, acc), do: {Enum.reverse(acc), state}
 
@@ -142,7 +238,6 @@ defmodule Doqx.DNS.Codec do
   end
 
   defp decode_options(<<>>, _, acc), do: Enum.reverse(acc)
-  defp decode_options(<<11::16, _::binary>>, _, _), do: fail(:edns_keepalive)
 
   defp decode_options(<<code::16, size::16, data::binary-size(size), rest::binary>>, left, acc)
        when left > 0 do
@@ -202,7 +297,6 @@ defmodule Doqx.DNS.Codec do
   end
 
   defp encode_opt(_, _, _), do: fail(:invalid_opt)
-  defp encode_option({11, _}), do: fail(:edns_keepalive)
 
   defp encode_option({code, data}) when is_binary(data) and byte_size(data) <= 65_535,
     do: [<<uint(code, 65_535)::16, byte_size(data)::16>>, data]
