@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Fixed callers that exit while waiting for a reconnection. They kept their place until their deadline, so that other queries could fail with `:overloaded`.
+
 ## 0.1.3 — 2026-12-30
 
 * Added the listener option `:accept`, a `Doqx.Acceptor` callback that turns peers away by address before any query is read. Rejected peers do not count towards `:max_connections`. Their connections have the telemetry outcome `:rejected`.

@@ -98,6 +98,21 @@ defmodule Doqx.SupervisedClientTest do
     assert {:error, %Error{kind: :closed}} = Task.await(waiting)
   end
 
+  test "T06 a caller that exits while waiting for a reconnection frees its place", ctx do
+    {id, port} = listener(ctx)
+    client = client(ctx, port, max_in_flight: 1)
+    :ok = stop_supervised(id)
+    wait_disconnected(client)
+    occupy(port)
+
+    cancelled = Task.async(fn -> Doqx.resolve(client, "cancelled.test", :a, timeout: 60_000) end)
+    wait_until(fn -> match?(%{waiting: [_]}, :sys.get_state(client)) end)
+    Task.shutdown(cancelled, :brutal_kill)
+
+    # Queued until its own deadline, not turned away.
+    assert {:error, %Error{kind: :timeout}} = Doqx.resolve(client, "next.test", :a, timeout: 200)
+  end
+
   test "T05 a protocol violation releases every query worker and allows a reconnection", ctx do
     test = self()
 

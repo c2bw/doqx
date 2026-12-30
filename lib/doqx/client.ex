@@ -243,14 +243,17 @@ defmodule Doqx.Client do
     do: {:reply, {:ok, state.config.timeout, state.config.max_payload}, state}
 
   def handle_call({:admit, _, _, _} = request, from, %{conn: nil} = state) do
-    waiting =
-      Enum.filter(state.waiting, fn {_, {_, _, _, due}} -> Transport.remaining(due) > 0 end)
+    {waiting, expired} =
+      Enum.split_with(state.waiting, fn {_, {_, _, _, due}, _} -> Transport.remaining(due) > 0 end)
+
+    Enum.each(expired, &unwatch_waiting/1)
 
     if length(waiting) >= state.config.max_in_flight do
       error = Error.new(:overloaded, :admission, :client_capacity, 4)
       {:reply, {:error, error}, %{state | waiting: waiting}}
     else
-      {:noreply, reconnect(%{state | waiting: [{from, request} | waiting]})}
+      monitor = Process.monitor(elem(from, 0))
+      {:noreply, reconnect(%{state | waiting: [{from, request, monitor} | waiting]})}
     end
   end
 
@@ -331,7 +334,8 @@ defmodule Doqx.Client do
           complete(state, ref, {:error, Error.new(:internal, :query, :worker_down, 1)})
 
         nil ->
-          state
+          # A caller that was still waiting for a reconnection gives up its place.
+          %{state | waiting: List.keydelete(state.waiting, monitor, 2)}
       end
 
     {:noreply, state}
@@ -366,7 +370,9 @@ defmodule Doqx.Client do
       waiting = Enum.reverse(state.waiting)
 
       state =
-        Enum.reduce(waiting, %{state | conn: conn, waiting: []}, fn {from, request}, state ->
+        Enum.reduce(waiting, %{state | conn: conn, waiting: []}, fn entry, state ->
+          {from, request, _} = entry
+          unwatch_waiting(entry)
           {reply, state} = admit(request, from, state)
           GenServer.reply(from, reply)
           state
@@ -413,9 +419,15 @@ defmodule Doqx.Client do
   end
 
   defp release_waiting(state, error) do
-    Enum.each(state.waiting, fn {from, _} -> GenServer.reply(from, {:error, error}) end)
+    Enum.each(state.waiting, fn {from, _, _} = entry ->
+      unwatch_waiting(entry)
+      GenServer.reply(from, {:error, error})
+    end)
+
     %{state | waiting: []}
   end
+
+  defp unwatch_waiting({_, _, monitor}), do: Process.demonitor(monitor, [:flush])
 
   defp complete(state, ref, result) do
     case Map.pop(state.pending, ref) do
