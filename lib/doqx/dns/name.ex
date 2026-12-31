@@ -5,6 +5,10 @@ defmodule Doqx.DNS.Name do
   # other bytes that are not printable ASCII. 255 wire bytes fit in 1,020 characters.
   @max_text 1020
 
+  # Bytes of all labels with their length bytes, without the root.
+  @max_wire 254
+  @max_pointers 16
+
   def encode("."), do: <<0>>
 
   def encode(name) when is_binary(name) and byte_size(name) in 1..@max_text do
@@ -37,59 +41,62 @@ defmodule Doqx.DNS.Name do
     end
   end
 
+  # `known` maps every offset where a name or the rest of one starts to
+  # `{text, wire size without the root, pointers followed}`. A pointer takes the text
+  # from there, so that many pointers to one name do not decode it again each time.
+  # Known names end before the current one starts, which leaves two limits to check
+  # when a pointer is followed: the size of the name and the number of pointers.
   def decode(packet, offset, limit, known) do
-    {labels, next, seen} = labels(packet, offset, limit, known, [], nil, 255, 16, [])
-    name = IO.iodata_to_binary([Enum.reverse(labels), "."])
-    {name, next, Enum.reduce(seen, known, &MapSet.put(&2, &1))}
+    {labels, last, next, rest} = labels(packet, offset, limit, known, [], @max_wire)
+    {text, size, pointers} = rest
+    name = IO.iodata_to_binary(join(labels, text))
+    known = remember(labels, name, byte_size(text), size, pointers, Map.put(known, last, rest))
+    {if(name == "", do: ".", else: name), next, known}
   end
 
-  defp labels(packet, position, limit, known, acc, resume, budget, depth, seen)
-       when position < limit and budget > 0 do
+  # Labels are returned last first, each with its offset and wire size.
+  defp labels(packet, position, limit, known, acc, budget) when position < limit do
     case :binary.at(packet, position) do
       0 ->
-        {acc, resume || position + 1, mark(seen, resume, position)}
+        {acc, position, position + 1, {"", 0, 0}}
 
       size when size in 1..63 and size < budget and position + size + 1 < limit ->
         label = binary_part(packet, position + 1, size)
         label = if plain?(label), do: label, else: escape(label)
-        acc = if acc == [], do: [label], else: [label, "." | acc]
+        acc = [{position, size + 1, label} | acc]
+        labels(packet, position + size + 1, limit, known, acc, budget - size - 1)
 
-        labels(
-          packet,
-          position + size + 1,
-          limit,
-          known,
-          acc,
-          resume,
-          budget - size - 1,
-          depth,
-          mark(seen, resume, position)
-        )
-
-      byte when byte >= 192 and depth > 0 and position + 1 < limit ->
+      byte when byte >= 192 and position + 1 < limit ->
         pointer = (byte - 192) * 256 + :binary.at(packet, position + 1)
-        if pointer >= position or not MapSet.member?(known, pointer), do: fail()
 
-        labels(
-          packet,
-          pointer,
-          position,
-          known,
-          acc,
-          resume || position + 2,
-          budget,
-          depth - 1,
-          mark(seen, resume, position)
-        )
+        case known do
+          %{^pointer => {text, size, pointers}}
+          when size <= budget and pointers < @max_pointers ->
+            {acc, position, position + 2, {text, size, pointers + 1}}
+
+          _ ->
+            fail()
+        end
 
       _ ->
         fail()
     end
   end
 
-  defp labels(_, _, _, _, _, _, _, _, _), do: fail()
-  defp mark(seen, nil, position), do: [position | seen]
-  defp mark(seen, _, _), do: seen
+  defp labels(_, _, _, _, _, _), do: fail()
+
+  defp join(labels, text),
+    do: Enum.reduce(labels, [text], fn {_, _, label}, acc -> [label, "." | acc] end)
+
+  defp remember([], _name, _length, _size, _pointers, known), do: known
+
+  defp remember([{position, wire, label} | labels], name, length, size, pointers, known) do
+    length = length + byte_size(label) + 1
+    size = size + wire
+    text = binary_part(name, byte_size(name), -length)
+    known = Map.put(known, position, {text, size, pointers})
+    remember(labels, name, length, size, pointers, known)
+  end
 
   defp split(name) do
     labels = :binary.split(name, ".", [:global])
@@ -122,7 +129,7 @@ defmodule Doqx.DNS.Name do
       cond do
         char in [?., ?\\] -> <<?\\, char>>
         char in 33..126 -> <<char>>
-        true -> "\\" <> String.pad_leading(Integer.to_string(char), 3, "0")
+        true -> <<?\\, ?0 + div(char, 100), ?0 + rem(div(char, 10), 10), ?0 + rem(char, 10)>>
       end
     end
   end

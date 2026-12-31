@@ -54,7 +54,7 @@ defmodule Doqx.DNS.Codec do
 
         # Expanded RDATA must still fit in a message.
         room = @max_size - byte_size(packet)
-        state = {packet, 12, MapSet.new(), nil, room}
+        state = {packet, 12, %{}, nil, room}
         {questions, state} = read_entries(qd, state, &question/1, [])
         {answers, state} = read_entries(an, state, &record(&1, false), [])
         {authority, state} = read_entries(ns, state, &record(&1, false), [])

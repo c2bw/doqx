@@ -3,6 +3,7 @@
 ## Unreleased
 
 * Fixed callers that exit while waiting for a reconnection. They kept their place until their deadline, so that other queries could fail with `:overloaded`.
+* Decoding a message with many pointers to one long name no longer takes up to a second of CPU time. Each name is now decoded once. What is accepted and the result are unchanged.
 
 ## 0.1.3 — 2026-12-30
 

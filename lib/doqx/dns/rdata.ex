@@ -112,7 +112,7 @@ defmodule Doqx.DNS.Rdata do
 
   def encode(type, _, data) when is_map_key(@layouts, type) and is_binary(data) do
     # Only RDATA without compression pointers expands to itself.
-    {expanded, _} = expand(@layouts[type], data, 0, byte_size(data), MapSet.new(), [])
+    {expanded, _} = expand(@layouts[type], data, 0, byte_size(data), %{}, [])
     if expanded == data, do: data, else: fail(:invalid_rdata)
   end
 
@@ -142,10 +142,10 @@ defmodule Doqx.DNS.Rdata do
   defp expand(_, _, _, _, _, _), do: fail(:invalid_rdata)
 
   defp read_name(packet, start, stop, known, compression?) do
-    basis = if compression?, do: known, else: MapSet.new()
+    basis = if compression?, do: known, else: %{}
     {name, next, offsets} = Name.decode(packet, start, stop, basis)
     if stop != next, do: fail(:invalid_rdata)
-    {name, if(compression?, do: offsets, else: MapSet.union(known, offsets))}
+    {name, if(compression?, do: offsets, else: Map.merge(known, offsets))}
   end
 
   defp txt(<<>>, acc), do: Enum.reverse(acc)
